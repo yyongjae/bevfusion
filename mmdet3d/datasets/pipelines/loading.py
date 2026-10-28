@@ -3,7 +3,7 @@ from typing import Any, Dict, Tuple
 
 import mmcv
 import numpy as np
-from mmdet3d.core.points import RadarPoints
+from mmdet3d.core.points import LiDARPoints, RadarPoints
 from nuscenes.utils.data_classes import RadarPointCloud
 from nuscenes.map_expansion.map_api import NuScenesMap
 from nuscenes.map_expansion.map_api import locations as LOCATIONS
@@ -457,6 +457,81 @@ class LoadPointsFromFile:
         results["points"] = points
 
         return results
+
+
+@PIPELINES.register_module()
+class LoadBench2DrivePoints:
+    """Load a Bench2Drive LiDAR frame, plus previous frames, in the info LiDAR frame.
+
+    Bench2Drive ``.laz`` clouds are stored in CARLA's left-handed *ego* frame
+    (x forward, y right, z up, origin on the ground), not in the LiDAR frame
+    that ``lidar2ego``, ``lidar2image`` and the GT boxes use (x right,
+    y forward, z up, origin at LIDAR_TOP 1.84 m above the ground). Every cloud
+    is flipped to right-handed and mapped through ``inv(lidar2ego)``, which is
+    ``(x, y, z) -> (y, x + 0.39, z - 1.84)``. Previous frames are then moved
+    into the current frame with the converter's ``sensor2lidar_*``.
+
+    Points come out as ``[x, y, z, 0, dt]``: the files carry no intensity, so
+    channel 3 is zero, and channel 4 is the time lag in seconds (0 on the key
+    frame), the nuScenes multi-sweep layout that ``GTDepth(keyframe_only)``
+    expects.
+
+    Args:
+        sweeps_num (int): Previous frames to stack, most recent first; fewer
+            are used at the start of a clip. 0 loads the key frame only.
+        remove_ego (bool): Drop returns from the ego car's own body, a
+            constant ~5.6k points per frame that no B2D clip lacks.
+        ego_box (tuple): ``(|x|, |y|, z)`` bound of that body in the raw ego
+            frame. The Lincoln MKZ is 4.9 x 1.8 m and its roof returns stop
+            below z = 1.5, under the 1.84 m sensor.
+    """
+
+    def __init__(self, sweeps_num=0, remove_ego=True, ego_box=(2.5, 1.0, 2.0)):
+        self.sweeps_num = sweeps_num
+        self.remove_ego = remove_ego
+        self.ego_box = ego_box
+
+    def _load_xyz(self, path, raw2lidar):
+        import laspy
+
+        mmcv.check_file_exist(path)
+        # The default LazrsParallel backend starts a thread per core in every
+        # data worker; single-threaded Lazrs is also faster per file here.
+        las = laspy.read(path, laz_backend=laspy.LazBackend.Lazrs)
+        xyz = np.stack([las.x, las.y, las.z], axis=-1)
+        if self.remove_ego:
+            ex, ey, ez = self.ego_box
+            body = (
+                (np.abs(xyz[:, 0]) < ex)
+                & (np.abs(xyz[:, 1]) < ey)
+                & (xyz[:, 2] < ez)
+            )
+            xyz = xyz[~body]
+        return xyz @ raw2lidar[:3, :3].T + raw2lidar[:3, 3]
+
+    def __call__(self, results):
+        lidar2ego = np.asarray(results["lidar2ego"], dtype=np.float64)
+        raw2lidar = np.linalg.inv(lidar2ego) @ np.diag([1.0, -1.0, 1.0, 1.0])
+
+        xyz = self._load_xyz(results["lidar_path"], raw2lidar)
+        clouds = [np.concatenate([xyz, np.zeros((len(xyz), 2))], axis=1)]
+        for sweep in results["sweeps"][: self.sweeps_num]:
+            xyz = self._load_xyz(sweep["data_path"], raw2lidar)
+            xyz = xyz @ sweep["sensor2lidar_rotation"].T
+            xyz += sweep["sensor2lidar_translation"]
+            extra = np.zeros((len(xyz), 2))
+            extra[:, 1] = sweep["time_lag"]
+            clouds.append(np.concatenate([xyz, extra], axis=1))
+        points = np.concatenate(clouds).astype(np.float32)
+
+        results["points"] = LiDARPoints(points, points_dim=points.shape[-1])
+        return results
+
+    def __repr__(self):
+        return (
+            f"{self.__class__.__name__}(sweeps_num={self.sweeps_num}, "
+            f"remove_ego={self.remove_ego})"
+        )
 
 
 @PIPELINES.register_module()

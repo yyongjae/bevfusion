@@ -251,6 +251,14 @@ class Bench2DriveDataset(Custom3DDataset):
                 "Expected a list or dict with 'infos' key."
             )
         data_infos = data_infos[:: self.load_interval]
+        # Fields the students' infos carry for planning/tracking but nothing
+        # here reads; dropping them halves the ~45 KB per frame that every
+        # rank and data worker holds for ~235k train frames.
+        for info in data_infos:
+            for key in ("npc2world", "world2ego", "gt_ids"):
+                info.pop(key, None)
+            for sensor in info["sensors"].values():
+                sensor.pop("world2cam", None)
         return data_infos
 
     def _apply_name_mapping(self, gt_names):
@@ -285,18 +293,27 @@ class Bench2DriveDataset(Custom3DDataset):
         )
         data["lidar2ego"] = lidar2ego
 
-        # LiDAR file path (added by bench2drive_converter.py)
-        # Check top-level "lidar_path" first, then fall back to
-        # sensors/LIDAR_TOP/data_path (older pkl files may only have the latter).
-        lidar_path = info.get(
-            "lidar_path",
-            info["sensors"].get("LIDAR_TOP", {}).get("data_path"),
+        # LiDAR file path: bench2drive_converter.py writes "lidar_path"; the
+        # reference prepare_B2D.py (VAD / HiP-AD infos) does not, so fall back
+        # to the fixed on-disk layout, as HiP-AD does.
+        lidar_path = info.get("lidar_path") or osp.join(
+            info["folder"], "lidar", "{:05d}.laz".format(info["frame_idx"])
         )
-        if lidar_path is not None:
-            if not osp.isabs(lidar_path):
-                lidar_path = osp.join(self.dataset_root, lidar_path)
-            data["lidar_path"] = lidar_path
-        data["sweeps"] = []  # B2D has no temporal LiDAR sweeps
+        data["lidar_path"] = osp.join(self.dataset_root, lidar_path)
+
+        # Previous frames of the clip (bench2drive_converter.py), most recent
+        # first; empty for reference infos, which then load one frame only.
+        data["sweeps"] = [
+            dict(
+                sweep,
+                data_path=osp.join(self.dataset_root, sweep["data_path"]),
+                sensor2lidar_rotation=np.asarray(sweep["sensor2lidar_rotation"]),
+                sensor2lidar_translation=np.asarray(
+                    sweep["sensor2lidar_translation"]
+                ),
+            )
+            for sweep in info.get("sweeps", [])
+        ]
 
         # ------------------------------------------------------------------ #
         # Ego-to-global transform
@@ -372,8 +389,13 @@ class Bench2DriveDataset(Custom3DDataset):
         """
         info = self.data_infos[index]
 
-        gt_bboxes_3d = np.array(info["gt_boxes"], dtype=np.float32)
-        gt_names_raw = np.array(info["gt_names"])
+        # Drop boxes no LiDAR point hit, as VAD and HiP-AD do. Signs, lights
+        # and cones carry num_points = -1 and stay. Evaluation GT (load_gt)
+        # is built from the infos and keeps them, also as the students do.
+        mask = np.asarray(info["num_points"]) != 0
+        gt_bboxes_3d = np.array(info["gt_boxes"], dtype=np.float32).reshape(-1, 9)
+        gt_bboxes_3d = gt_bboxes_3d[mask]
+        gt_names_raw = np.array(info["gt_names"])[mask]
 
         # Map Carla type IDs to standard class names
         gt_names_3d = self._apply_name_mapping(gt_names_raw)
@@ -416,10 +438,35 @@ class Bench2DriveDataset(Custom3DDataset):
     # Formatting & Evaluation
     # ------------------------------------------------------------------ #
 
+    def _in_eval_range(self, x, y, class_name):
+        """Return whether a box centre lies in both class and model ranges.
+
+        ``class_range`` is the per-class ``(|x|, |y|)`` box of the students'
+        protocol; the optional ``eval_cfg.point_cloud_range`` further limits
+        it to the region the model perceives. Predictions and GT go through
+        the same test, so detections outside it are neither scored nor missed.
+        """
+        class_range = self.eval_cfg.get("class_range", {})
+        if class_name not in class_range:
+            return False
+        range_x, range_y = class_range[class_name]
+        if abs(x) > range_x or abs(y) > range_y:
+            return False
+
+        point_cloud_range = self.eval_cfg.get("point_cloud_range")
+        if point_cloud_range is not None:
+            return (
+                point_cloud_range[0] <= x <= point_cloud_range[3]
+                and point_cloud_range[1] <= y <= point_cloud_range[4]
+            )
+        return True
+
     def _format_bbox(self, results, jsonfile_prefix=None):
         """Convert model outputs to B2D evaluation JSON format."""
         nusc_annos = {}
         mapped_class_names = self.CLASSES
+        # VAD drops detections below 0.2 before its B2D evaluation.
+        score_thresh = self.eval_cfg.get("score_thresh", 0.0)
 
         print("Start to convert detection format...")
         for sample_id, det in enumerate(mmcv.track_iter_progress(results)):
@@ -438,12 +485,17 @@ class Bench2DriveDataset(Custom3DDataset):
             sample_token = "{}_{}".format(info["folder"], info["frame_idx"])
 
             for i in range(len(box3d)):
+                name = mapped_class_names[labels[i]]
+                center = box_gravity_center[i]
+                if scores[i].item() < score_thresh or not self._in_eval_range(
+                    center[0].item(), center[1].item(), name
+                ):
+                    continue
                 quat = list(Quaternion(axis=[0, 0, 1], radians=box_yaw[i]))
                 velocity = [
                     box3d.tensor[i, 7].item(),
                     box3d.tensor[i, 8].item(),
                 ]
-                name = mapped_class_names[labels[i]]
                 nusc_anno = dict(
                     sample_token=sample_token,
                     translation=box_gravity_center[i].tolist(),
@@ -492,7 +544,6 @@ class Bench2DriveDataset(Custom3DDataset):
     def load_gt(self):
         """Build GT EvalBoxes from data_infos for evaluation."""
         all_annotations = EvalBoxes()
-        class_range = self.eval_cfg.get("class_range", {})
 
         for i in range(len(self.data_infos)):
             sample_data = self.data_infos[i]
@@ -507,10 +558,7 @@ class Bench2DriveDataset(Custom3DDataset):
 
             for j in range(gt_boxes.shape[0]):
                 class_name = gt_names[j]
-                if class_name not in class_range:
-                    continue
-                range_x, range_y = class_range[class_name]
-                if abs(gt_boxes[j, 0]) > range_x or abs(gt_boxes[j, 1]) > range_y:
+                if not self._in_eval_range(gt_boxes[j, 0], gt_boxes[j, 1], class_name):
                     continue
 
                 # Convert yaw from lidar_box convention back to quaternion

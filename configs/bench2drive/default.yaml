@@ -1,31 +1,38 @@
 # ============================================================
-# Bench2Drive base configuration for BEVFusion
+# Bench2Drive (Base, 1000 clips) for BEVFusion
 #
-# Key differences from NuScenes default.yaml:
-#   - dataset_type: Bench2DriveDataset
-#   - 9 object classes (Carla/B2D classes)
-#   - No map segmentation (no LoadBEVSegmentation)
-#   - No ObjectPaste / GT-DB augmentation (no B2D GT database)
-#   - No LoadPointsFromMultiSweeps (B2D has no temporal sweeps)
-#   - Ann files: b2d_infos_train.pkl / b2d_infos_val.pkl
+# The BEV is VAD-B2D's exactly (Bench2DriveZoo VAD_base_e2e_b2d.py:9,149-150;
+# HiP-AD hipad_b2d_stage1.py:57 uses the same range): x in [-15, 15] (lateral,
+# + right), y in [-30, 30] (longitudinal, + forward), 200 x 200 cells of
+# 0.15 m x 0.30 m, in the info LiDAR frame (LIDAR_TOP, 1.84 m above ground).
+# Every BEV tensor is [B, C, X, Y] with index 0 at the range minimum, so
+# VAD's bev_embed query q = h * 200 + w is teacher[:, :, x=w, y=h]: a
+# transpose, no flip.
+#
+# Only z differs from VAD's [-2, 2]: that slab cuts every return on traffic
+# lights (heads 3.3-5.4 m above the sensor, an evaluated class) and 2.8% of
+# the points in the ROI. z never touches the x/y grid. [-4, 6] puts the
+# ground (-1.84) 4 sigma inside the N(0, 0.5) z-translation augmentation and
+# keeps light tops (<= 4.9 m); at 0.25 m it is still 40 cells, so the sparse
+# shape stays 41 deep (256 BEV channels).
 # ============================================================
 
 dataset_type: Bench2DriveDataset
-dataset_root: data/bench2drive/
-info_root: data/infos/
+dataset_root: data/bench2drive/   # -> Bench2Drive Base, holding v1/<clip>/
+info_root: data/bench2drive/infos/
 max_epochs: 20
-gt_paste_stop_epoch: -1
-reduce_beams: 32
-load_dim: 4        # B2D LiDAR .npy: [x, y, z, intensity]
-use_dim: 4
-load_augmented: null
 
-point_cloud_range: [-51.2, -51.2, -5.0, 51.2, 51.2, 3.0]
-voxel_size: [0.1, 0.1, 0.2]
-image_size: [256, 704]
+point_cloud_range: [-15.0, -30.0, -4.0, 15.0, 30.0, 6.0]
+voxel_size: [0.01875, 0.0375, 0.25]  # 1600 x 1600 x 40 -> /8 -> 200 x 200
+image_size: [352, 640]               # HiP-AD's B2D input, full vertical view
+
+# Previous LiDAR frames stacked onto each key frame (10 Hz, so 4 = 0.4 s).
+sweeps_num: 4
 
 augment2d:
-  resize: [[0.38, 0.55], [0.48, 0.48]]
+  # 1600 x 900 sources. 0.40 -> 640 x 360, cropped 8 rows to 352, which is
+  # HiP-AD's test view; HiP-AD trains on U(0.40, 0.47) as well.
+  resize: [[0.40, 0.47], [0.40, 0.40]]
   rotate: [-5.4, 5.4]
   gridmask:
     prob: 0.0
@@ -36,7 +43,8 @@ augment3d:
   rotate: [-0.78539816, 0.78539816]
   translate: 0.5
 
-# Bench2Drive object classes (Carla-based)
+# Bench2Drive classes in VAD / HiP-AD order; all 9 are trained, the first 8
+# are evaluated (VAD_base_e2e_b2d.py:117,123-125).
 object_classes:
   - car
   - van
@@ -48,13 +56,19 @@ object_classes:
   - pedestrian
   - others
 
-# Eval configuration for Bench2Drive
+# nuScenes-styled protocol of the students (centre distance 0.5/1/2/4 m),
+# limited to the BEV: GT and predictions outside it are dropped alike.
+# VAD's own numbers use class_range 50/40/30, no point_cloud_range and
+# score_thresh 0.2, which penalises any model with this ROI for GT it cannot
+# perceive; set those three to reproduce it.
 eval_cfg:
   dist_ths: [0.5, 1.0, 2.0, 4.0]
   dist_th_tp: 2.0
   min_recall: 0.1
   min_precision: 0.1
   mean_ap_weight: 5
+  point_cloud_range: ${point_cloud_range}
+  score_thresh: 0.0
   class_names:
     - car
     - van
@@ -76,14 +90,14 @@ eval_cfg:
     vel_err: mAVE
     attr_err: mAAE
   class_range:
-    car: [50, 50]
-    van: [50, 50]
-    truck: [50, 50]
-    bicycle: [40, 40]
-    traffic_sign: [30, 30]
-    traffic_cone: [30, 30]
-    traffic_light: [30, 30]
-    pedestrian: [40, 40]
+    car: [15, 30]
+    van: [15, 30]
+    truck: [15, 30]
+    bicycle: [15, 30]
+    traffic_sign: [15, 30]
+    traffic_cone: [15, 30]
+    traffic_light: [15, 30]
+    pedestrian: [15, 30]
 
 input_modality:
   use_lidar: true
@@ -93,33 +107,16 @@ input_modality:
   use_external: false
 
 # ------------------------------------------------------------------ #
-# Training pipeline (camera + LiDAR, no sweeps, no map segmentation)
+# Camera + LiDAR pipelines. Points are [x, y, z, 0, dt] in the info
+# LiDAR frame; see LoadBench2DrivePoints.
 # ------------------------------------------------------------------ #
 train_pipeline:
   -
     type: LoadMultiViewImageFromFiles
     to_float32: true
   -
-    type: LoadPointsFromFile
-    coord_type: LIDAR
-    load_dim: ${load_dim}
-    use_dim: ${use_dim}
-    reduce_beams: ${reduce_beams}
-    load_augmented: ${load_augmented}
-  -
-    # B2D has no temporal sweeps; pad with the keyframe itself
-    type: LoadPointsFromMultiSweeps
-    sweeps_num: 0
-    load_dim: ${load_dim}
-    use_dim: ${use_dim}
-    reduce_beams: ${reduce_beams}
-    pad_empty_sweeps: true
-    remove_close: true
-    load_augmented: ${load_augmented}
-  -
-    # B2D raw .npy points are in CARLA LiDAR frame, but lidar2ego / GT boxes
-    # expect Frame_L (X,Y swapped). This aligns loaded points.
-    type: SwapLiDARXY
+    type: LoadBench2DrivePoints
+    sweeps_num: ${sweeps_num}
   -
     type: LoadAnnotations3D
     with_bbox_3d: true
@@ -186,35 +183,14 @@ train_pipeline:
       - lidar2image
       - img_aug_matrix
       - lidar_aug_matrix
-  -
-    type: GTDepth
-    keyframe_only: true
 
-# ------------------------------------------------------------------ #
-# Test / validation pipeline
-# ------------------------------------------------------------------ #
 test_pipeline:
   -
     type: LoadMultiViewImageFromFiles
     to_float32: true
   -
-    type: LoadPointsFromFile
-    coord_type: LIDAR
-    load_dim: ${load_dim}
-    use_dim: ${use_dim}
-    reduce_beams: ${reduce_beams}
-    load_augmented: ${load_augmented}
-  -
-    type: LoadPointsFromMultiSweeps
-    sweeps_num: 0
-    load_dim: ${load_dim}
-    use_dim: ${use_dim}
-    reduce_beams: ${reduce_beams}
-    pad_empty_sweeps: true
-    remove_close: true
-    load_augmented: ${load_augmented}
-  -
-    type: SwapLiDARXY
+    type: LoadBench2DrivePoints
+    sweeps_num: ${sweeps_num}
   -
     type: LoadAnnotations3D
     with_bbox_3d: true
@@ -260,32 +236,30 @@ test_pipeline:
       - lidar2image
       - img_aug_matrix
       - lidar_aug_matrix
-  -
-    type: GTDepth
-    keyframe_only: true
 
 fp16:
   loss_scale: dynamic
 
+# No CBGS: B2D is 10 Hz (~235k train frames, as VAD and HiP-AD train on),
+# and class-balancing would mostly repeat the rare `others` frames.
 data:
-  samples_per_gpu: 4
+  samples_per_gpu: 4   # keep <= 8: spconv indexes B * 1600 * 1600 * 41 in int32
   workers_per_gpu: 4
   train:
     type: ${dataset_type}
     dataset_root: ${dataset_root}
-    ann_file: ${info_root + "b2d_infos_train.pkl"}
+    ann_file: ${info_root + "/b2d_infos_train.pkl"}
     pipeline: ${train_pipeline}
     object_classes: ${object_classes}
     modality: ${input_modality}
     eval_cfg: ${eval_cfg}
     test_mode: false
-    use_valid_flag: false
     with_velocity: true
     box_type_3d: LiDAR
   val:
     type: ${dataset_type}
     dataset_root: ${dataset_root}
-    ann_file: ${info_root + "b2d_infos_val.pkl"}
+    ann_file: ${info_root + "/b2d_infos_val.pkl"}
     pipeline: ${test_pipeline}
     object_classes: ${object_classes}
     modality: ${input_modality}
@@ -296,7 +270,7 @@ data:
   test:
     type: ${dataset_type}
     dataset_root: ${dataset_root}
-    ann_file: ${info_root + "b2d_infos_val.pkl"}
+    ann_file: ${info_root + "/b2d_infos_val.pkl"}
     pipeline: ${test_pipeline}
     object_classes: ${object_classes}
     modality: ${input_modality}

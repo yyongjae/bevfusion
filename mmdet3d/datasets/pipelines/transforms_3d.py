@@ -1196,10 +1196,10 @@ class ImageDistort:
 class SwapLiDARXY:
     """Swap X and Y coordinates of LiDAR points.
 
-    Bench2Drive raw .npy LiDAR files are in CARLA's raw LiDAR frame,
-    but the converter's lidar2ego / GT boxes expect points in Frame_L
-    (= lefthand_ego_to_lidar @ CARLA_LiDAR), which swaps X and Y.
-    This transform aligns the loaded points with the expected frame.
+    Deprecated: wrong for the official Bench2Drive ``.laz`` files, which are in
+    the ego frame. A swap alone leaves them 1.84 m high and 0.39 m behind the
+    boxes and ``lidar2image``; use :class:`LoadBench2DrivePoints` instead.
+    Kept only so configs written for the old ``.npy`` export still build.
     """
 
     def __call__(self, data):

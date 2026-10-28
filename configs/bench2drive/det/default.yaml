@@ -1,7 +1,11 @@
-# Detection task default for Bench2Drive
-# Disables map segmentation head (no BEV map in B2D)
+# Detection task default for Bench2Drive: no map segmentation head (B2D
+# ships vector maps, not rasterised BEV masks).
 model:
   type: BEVFusion
+  # Keep test outputs to boxes; tools/cache_teacher.py reads the raw head
+  # tensors through a hook, and keeping dense heatmaps for the ~13k val
+  # frames would cost ~9 GB.
+  return_raw_outputs: false
   encoders: null
   fuser: null
   heads:

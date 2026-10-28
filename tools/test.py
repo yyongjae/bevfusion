@@ -95,7 +95,9 @@ def parse_args():
         help="job launcher",
     )
     parser.add_argument("--local_rank", type=int, default=0)
-    args = parser.parse_args()
+    # Unknown flags are torchpack config overrides, as in tools/train.py
+    # (e.g. --dataset_root data/b2d/ --sweeps_num 0).
+    args, opts = parser.parse_known_args()
     if "LOCAL_RANK" not in os.environ:
         os.environ["LOCAL_RANK"] = str(args.local_rank)
 
@@ -107,11 +109,11 @@ def parse_args():
     if args.options:
         warnings.warn("--options is deprecated in favor of --eval-options")
         args.eval_options = args.options
-    return args
+    return args, opts
 
 
 def main():
-    args = parse_args()
+    args, opts = parse_args()
     dist.init()
 
     torch.backends.cudnn.benchmark = True
@@ -130,6 +132,7 @@ def main():
         raise ValueError("The output file must be a pkl file.")
 
     configs.load(args.config, recursive=True)
+    configs.update(opts)
     cfg = Config(recursive_eval(configs), filename=args.config)
     print(cfg)
 

@@ -52,17 +52,29 @@ def nuscenes_data_prep(
     )
 
 
-def bench2drive_data_prep(root_path, out_dir, split_file, workers=4, with_lidar=True):
+def bench2drive_data_prep(
+    root_path,
+    out_dir,
+    split_file,
+    workers=4,
+    with_lidar=True,
+    max_sweeps=10,
+    allow_missing_val=False,
+):
     """Prepare data related to Bench2Drive dataset.
 
-    Generates b2d_infos_train.pkl and b2d_infos_val.pkl in out_dir.
+    Generates b2d_infos_train.pkl and b2d_infos_val.pkl in out_dir, with the
+    same per-frame content as Bench2DriveZoo's prepare_B2D.py plus
+    ``lidar_path`` and ``sweeps`` (see data_converter/bench2drive_converter.py).
 
     Args:
-        root_path (str): Root path of Bench2Drive dataset.
+        root_path (str): Root path of Bench2Drive dataset (contains v1/).
         out_dir (str): Output directory for info pkl files.
         split_file (str): Path to bench2drive_base_train_val_split.json.
-        workers (int): Number of parallel worker processes.
-        with_lidar (bool): Whether to include LiDAR file paths in the info.
+        workers (int): Number of parallel worker processes (one clip each).
+        with_lidar (bool): Whether to add lidar_path / sweeps.
+        max_sweeps (int): Max previous LiDAR frames per sample.
+        allow_missing_val (bool): Skip val clips missing on disk.
     """
     bench2drive_converter.create_bench2drive_infos(
         data_root=root_path,
@@ -70,6 +82,8 @@ def bench2drive_data_prep(root_path, out_dir, split_file, workers=4, with_lidar=
         split_file=split_file,
         workers=workers,
         with_lidar=with_lidar,
+        max_sweeps=max_sweeps,
+        allow_missing_val=allow_missing_val,
     )
 
 
@@ -114,15 +128,23 @@ parser.add_argument(
     type=str,
     default=None,
     help=(
-        "Path to bench2drive_base_train_val_split.json "
-        "(required when dataset=bench2drive)"
+        "Bench2Drive: path to bench2drive_base_train_val_split.json "
+        "(required; e.g. Bench2DriveZoo/data/splits/"
+        "bench2drive_base_train_val_split.json). No default: the split is "
+        "not shipped with the dataset download."
     ),
 )
 parser.add_argument(
     "--no-lidar",
     action="store_true",
     default=False,
-    help="Bench2Drive: skip LiDAR path generation (camera-only mode)",
+    help="Bench2Drive: omit lidar_path/sweeps (exactly the reference infos)",
+)
+parser.add_argument(
+    "--allow-missing-val",
+    action="store_true",
+    default=False,
+    help="Bench2Drive: skip val clips that are not on disk instead of failing",
 )
 args = parser.parse_args()
 
@@ -167,18 +189,18 @@ if __name__ == "__main__":
             load_augmented=load_augmented,
         )
     elif args.dataset == "bench2drive":
-        import os
-        split_file = args.split_file
-        if split_file is None:
-            split_file = os.path.join(
-                args.root_path,
-                "splits",
-                "bench2drive_base_train_val_split.json",
+        if args.split_file is None:
+            parser.error(
+                "bench2drive requires --split-file "
+                "(bench2drive_base_train_val_split.json, e.g. from "
+                "Bench2DriveZoo/data/splits/)"
             )
         bench2drive_data_prep(
             root_path=args.root_path,
             out_dir=args.out_dir,
-            split_file=split_file,
+            split_file=args.split_file,
             workers=args.workers,
             with_lidar=not args.no_lidar,
+            max_sweeps=args.max_sweeps,
+            allow_missing_val=args.allow_missing_val,
         )

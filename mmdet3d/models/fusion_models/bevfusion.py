@@ -84,6 +84,12 @@ class BEVFusion(Base3DFusionModel):
             if heads[name] is not None:
                 self.heads[name] = build_head(heads[name])
 
+        # Copy the head's raw tensors (dense_heatmap included) into every
+        # test output. Distillation caching reads them through a head hook
+        # instead, and at 200x200 they cost ~0.7 MB per sample kept in memory
+        # for the whole validation pass, so configs can switch them off.
+        self.return_raw_outputs = kwargs.get("return_raw_outputs", True)
+
         if "loss_scale" in kwargs:
             self.loss_scale = kwargs["loss_scale"]
         else:
@@ -378,6 +384,8 @@ class BEVFusion(Base3DFusionModel):
                         )
                     raw_keys = ["dense_heatmap", "heatmap", "center",
                                 "height", "dim", "rot", "vel"]
+                    if not self.return_raw_outputs:
+                        raw_keys = []
                     raw_outputs = {
                         key: raw[key].detach().clone()
                         for key in raw_keys

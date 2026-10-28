@@ -109,6 +109,12 @@ For the NAVSIM (OpenScene / nuPlan) port used as the BEV distillation teacher,
 see [docs/NAVSIM.md](docs/NAVSIM.md): environment setup, the info converter,
 the LiDAR `.pcd` -> `.bin` step, and the two-stage training recipe.
 
+#### Bench2Drive
+
+For the Bench2Drive (Base) port, whose BEV matches VAD / HiP-AD on B2D
+(x ±15 m, y ±30 m, 200 x 200), see [docs/BENCH2DRIVE.md](docs/BENCH2DRIVE.md):
+download, info converter, coordinate conventions and the two-stage recipe.
+
 #### nuScenes
 
 Please follow the instructions from [here](https://github.com/open-mmlab/mmdetection3d/blob/master/docs/en/datasets/nuscenes_det.md) to download and preprocess the nuScenes dataset. Please remember to download both detection dataset and the map extension (for BEV map segmentation). After data preparation, you will be able to see the following directory structure (as is indicated in mmdetection3d):

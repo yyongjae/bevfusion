@@ -6,6 +6,12 @@ HiP-AD on Bench2Drive. Its BEV is exactly VAD-B2D's, so the teacher's BEV
 features map onto VAD's `bev_embed` by a transpose and onto HiP-AD's
 lidar-frame sample points by `grid_sample`.
 
+Data, calibration and camera input are aligned with the Mask2Map-B2D map
+teacher (`Mask2Map_b2d`: `M2M_b2d_r50_1Phase_12ep.py`,
+`tools/b2d/create_b2d_infos.py`). This covers the same 2 Hz frame set and
+split, the same LSS grid and depth bins, and 6 cameras in its order at 0.5
+scale (section 4).
+
 The port replaces the March 2026 one (commit 7fd4d69). That version loaded the
 official `.laz` clouds with `SwapLiDARXY`, which leaves every point 1.84 m too
 high and 0.39 m behind the boxes and `lidar2image` (0 points inside vehicle
@@ -61,7 +67,8 @@ data/bench2drive/            -> /data3/yongjae/bench2drive
     v1/<Scenario>_<Town>_Route<N>_Weather<M>/
         anno/ lidar/ camera/{rgb,depth,...}_<cam>/ expert_assessment/ radar/
     maps/Town*_HD_map.npz
-    infos/b2d_infos_{train,val}.pkl
+    infos_2hz/b2d_infos_{train,val}.pkl   # configs' default: Mask2Map's frames
+    infos/b2d_infos_{train,val}.pkl       # 10 Hz, prepare_B2D's (VAD / HiP-AD)
 ```
 
 ### Info files
@@ -92,6 +99,29 @@ including runs forced to drop frames). Val follows the split file's order
 
 `Bench2DriveDataset` also reads the reference pkls as they are. It falls back
 to the fixed `.laz` path and then has no sweeps.
+
+**2 Hz set (the configs' default, `info_root: data/bench2drive/infos_2hz/`)**:
+
+```bash
+python tools/create_data.py bench2drive \
+    --root-path data/bench2drive --out-dir data/bench2drive/infos_2hz \
+    --split-file /path/to/Bench2DriveZoo/data/splits/bench2drive_base_train_val_split.json \
+    --workers 24 --max-sweeps 10 --keep-empty-frames --frame-interval 5
+```
+
+This gives **47,358 train / 2,584 val frames**, the same frame set as
+Mask2Map-B2D's `create_b2d_infos.py`: every frame with `frame_idx % 5 == 0`
+in every clip, on the same split. The run took 36 min.
+- **`--keep-empty-frames`** adds the 72 frames where no box passes the
+  visibility filter, which the reference drops. They get empty GT and do not
+  change any other frame. Those 72 are mostly frame 0; 71 are in train and 1
+  in val.
+- **`--frame-interval`** selects frames after the whole clip is converted.
+  Walker speed is measured from the previously converted frame, so
+  subsampling first would make it about 5x too large.
+
+Every 2 Hz frame is identical to the same frame of the 10 Hz set. Tokens stay
+`v1/<clip>_<frame>` (VAD / HiP-AD). Mask2Map's are `<clip>_<frame:05d>`.
 
 ---
 
@@ -125,6 +155,18 @@ After the full train/test pipeline on real frames:
 old-mmdet3d yaw (`-heading - pi/2`), which is BEVFusion's own convention,
 loaded with `origin=(0.5, 0.5, 0.5)`.
 
+**Against Mask2Map-B2D**, comparing its `frame_info` with this pipeline's
+output on val frames:
+- `lidar2ego`, `lidar2camera` (6 cameras), the intrinsics and `points2lidar`
+  agree to 2e-16.
+- The image transform as fed to the network (`img_aug_matrix @ lidar2image`)
+  agrees with Mask2Map's 0.5-scaled `lidar2img` to 6e-5. The only difference
+  is the 2-row top crop, accounted for.
+- The camera order is the same: FRONT, FRONT_RIGHT, FRONT_LEFT, BACK,
+  BACK_LEFT, BACK_RIGHT.
+- Every LiDAR point kept here is one of Mask2Map's. Its cloud has the 5,626
+  ego-body returns on top.
+
 ---
 
 ## 4. The BEV grid (identical to VAD-B2D)
@@ -137,10 +179,16 @@ loaded with `origin=(0.5, 0.5, 0.5)`.
 
 Sources: `VAD_base_e2e_b2d.py:9,149-150`; `encoder.py:63-70,103-108`; HiP-AD
 `hipad_b2d_stage1.py:57` uses the same range and has no dense BEV.
+Mask2Map-B2D's LSS uses the same xbound / ybound / zbound
+(`[-15,15,0.075]`, `[-30,30,0.15]`, `[-10,10,20]`, /2). Its `BaseTransform`
+is BEVFusion's, and it returns the BEV permuted to `[B, C, Y, X]`
+(`modules/encoder.py:211`).
 
 ```python
 # teacher T: [B, C, 200 (x), 200 (y)]
 vad_tokens = T.permute(3, 2, 0, 1).reshape(200 * 200, B, C)   # == bev_embed (HW, bs, C)
+# Mask2Map LSS BEV / BEV seg (bev_h = y rows, bev_w = x columns):
+m2m_bev = T.permute(0, 1, 3, 2)
 # HiP-AD / any lidar-frame point (x, y):
 grid = torch.stack([(y + 30) / 60 * 2 - 1, (x + 15) / 30 * 2 - 1], -1)
 feat = F.grid_sample(T, grid, align_corners=False)
@@ -164,12 +212,17 @@ augmentation; `[-3, 5]` lost the whole ground in 1.5% of augmented samples.
 40 cells, so the shapes above do not change.
 
 Other settings:
-- **Images**: 6 cameras at HiP-AD's B2D input, 640 x 352 (resize 0.40 of
-  1600 x 900, top 8 rows cropped; train U(0.40, 0.47)). BEVFusion's default
-  256 x 704 crop cuts the top of the view, which hides traffic lights
-  closer than ~48 m.
+- **Images**: as Mask2Map-B2D, the full 1600 x 900 view at 0.5 scale
+  (800 x 450, with the top 2 rows cropped so the height divides by 32;
+  Mask2Map pads to 480 instead). There is no image-plane augmentation, as in
+  Mask2Map. BEVFusion's default 256 x 704 crop would cut the top of the view,
+  which hides traffic lights closer than ~48 m.
 - **Sweeps**: 4 previous frames (0.4 s, about nuScenes' 0.45 s), for velocity.
-- `dbound [1, 40, 0.5]`, since the farthest BEV corner is 33.5 m away.
+- `dbound [1, 35, 0.5]` (D = 68), Mask2Map's. The farthest BEV corner is
+  33.5 m away.
+- The LiDAR voxel z range `[-4, 6]` has no Mask2Map counterpart, since
+  Mask2Map has no LiDAR encoder; its `[-10, 10]` is the LSS z bound above.
+  Every ROI return lies inside `[-4, 6]`.
 
 ---
 
@@ -182,7 +235,7 @@ Two stages, following upstream BEVFusion. The configs live in
 
 ```bash
 export PATH=~/miniconda3/envs/bevfusion/bin:$PATH
-# stage 1 -- LiDAR only (10 epochs)
+# stage 1 -- LiDAR only (20 epochs)
 torchpack dist-run -np 4 python tools/train.py \
     configs/bench2drive/det/transfusion/secfpn/lidar/voxelnet.yaml \
     --run-dir runs/b2d-lidar
@@ -204,28 +257,45 @@ torchpack dist-run -np 4 python tools/train.py \
 torchpack dist-run -np 4 python tools/test.py <config> runs/b2d-fusion/latest.pth --eval bbox
 ```
 
-Measured on 4 x RTX A6000 (bs 4/GPU, fp16, warm page cache):
+Measured with a smoke run on the 2 Hz set: 296 iterations per stage, then
+the full 2,584-frame val. Setup: 4 x RTX A6000, bs 4/GPU (2,960 iters per
+epoch), fp16, sweeps 4, 800 x 448 images.
 
-| stage | s/iter | GPU mem (peak) | epoch (14,674 iters) | schedule |
-|---|---|---|---|---|
-| LiDAR, sweeps 4 | 0.94 | 22.5 GB | 3.8 h | 10 ep ~ 40 h incl. val |
-| fusion, sweeps 4 | 1.48 | 36.1 GB | 6.0 h | 6 ep ~ 38 h incl. val |
-| (LiDAR / fusion, sweeps 0) | 0.45 / 1.06 | | 1.8 / 4.3 h | |
+| stage | s/iter | data_time | GPU mem (nvidia-smi) | epoch incl. val | schedule |
+|---|---|---|---|---|---|
+| LiDAR | 0.91 | 0.015 s | 22.8 GB | 45 + 2.3 = 47 min | 20 ep ~ 15.7 h |
+| fusion (`--load_from` LiDAR) | 1.82 | 0.05 s | 40.5 GB | 90 + 3.3 = 93 min | 6 ep ~ 9.3 h |
 
-Validation (~13k frames) takes about 11 min for LiDAR-only and 16 min for
-fusion. Things to keep in mind:
+Both stages together take about 25 h. Even the smoke checkpoints reach val
+mAP 0.112 (LiDAR) and 0.207 (fusion). Training on the 10 Hz set
+(`--info_root data/bench2drive/infos/`, 14,674 iters per epoch) takes 5x
+longer per epoch. Validation there (12.8k frames) takes about 11 min
+(LiDAR) and 16 min (fusion).
 
-- **Warm the page cache first.** `/data3` is a spinning disk. Reading cold
-  costs 1.2 s per LiDAR sample and 3.5 s per fusion sample, against the 0.06 s
-  of `data_time` budget per sample. LiDAR plus RGB is about 62-88 GB, and the
-  machine has 503 GB of RAM:
+Notes:
+
+- **Disk.** `/data3` is a spinning disk. Measured reads are 319 files/s cold
+  and 5,700 files/s from page cache. A 2 Hz fusion iteration reads ~176 files
+  (16 x (5 `.laz` + 6 jpg)), about 0.55 s cold, so it stays below GPU time
+  even uncached. Pre-reading the set takes about 30 min (~520k files):
   ```bash
-  find data/bench2drive/v1/ \( -path '*/lidar/*' -o -path '*/camera/rgb_*' \) -type f -print0 \
-      | xargs -0 -P 8 cat > /dev/null
+  python - <<'PY'
+  import os, pickle
+  from concurrent.futures import ThreadPoolExecutor
+  root = "data/bench2drive"
+  files = set()
+  for split in ("train", "val"):
+      for i in pickle.load(open(f"{root}/infos_2hz/b2d_infos_{split}.pkl", "rb")):
+          files |= {i["lidar_path"], *[s["data_path"] for s in i["sweeps"][:4]]}
+          files |= {f"{i['folder']}/camera/{c}/{i['frame_idx']:05d}.jpg" for c in
+                    ("rgb_front", "rgb_front_right", "rgb_front_left", "rgb_back", "rgb_back_left", "rgb_back_right")}
+  with ThreadPoolExecutor(32) as ex:
+      list(ex.map(lambda f: open(os.path.join(root, f), "rb").read(), sorted(files)))
+  PY
   ```
 - `samples_per_gpu <= 8`: spconv indexes `B * 1600 * 1600 * 41` in int32.
-- No CBGS. B2D is 10 Hz (~235k highly correlated train frames, the set VAD
-  and HiP-AD train on), and balancing would mostly repeat `others` frames.
+- No CBGS: balancing would mostly repeat the rare `others` frames.
+- Fusion peaks at 40.5 of 48 GB at bs 4 with 800 x 448 images.
 - `sweeps_num` must be the same in both stages (`--sweeps_num N` overrides it).
 - The fp16 loss scale collapses to 8 over the first ~20 iterations, because
   the heatmap head has no prior-bias init (upstream). It recovers, and the

@@ -48,6 +48,17 @@ class Bench2DriveDataset(Custom3DDataset):
         use_valid_flag (bool): Whether to use valid_flag to filter boxes.
     """
 
+    # Camera order of Mask2Map-B2D (tools/b2d/create_b2d_infos.py), i.e.
+    # nuScenes'. The infos list them FRONT, FRONT_LEFT, FRONT_RIGHT, ...
+    CAMERAS = (
+        "CAM_FRONT",
+        "CAM_FRONT_RIGHT",
+        "CAM_FRONT_LEFT",
+        "CAM_BACK",
+        "CAM_BACK_LEFT",
+        "CAM_BACK_RIGHT",
+    )
+
     # Maps Carla type IDs to standard class names
     NameMapping = {
         # ---- bicycle ----
@@ -339,9 +350,8 @@ class Bench2DriveDataset(Custom3DDataset):
             data["camera_intrinsics"] = []
             data["camera2lidar"] = []
 
-            for sensor_type, cam_info in info["sensors"].items():
-                if "CAM" not in sensor_type:
-                    continue
+            for sensor_type in self.CAMERAS:
+                cam_info = info["sensors"][sensor_type]
 
                 # Image path (relative in info, prepend dataset_root)
                 img_path = cam_info["data_path"]

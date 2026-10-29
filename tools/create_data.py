@@ -60,6 +60,8 @@ def bench2drive_data_prep(
     with_lidar=True,
     max_sweeps=10,
     allow_missing_val=False,
+    keep_empty=False,
+    frame_interval=1,
 ):
     """Prepare data related to Bench2Drive dataset.
 
@@ -75,6 +77,9 @@ def bench2drive_data_prep(
         with_lidar (bool): Whether to add lidar_path / sweeps.
         max_sweeps (int): Max previous LiDAR frames per sample.
         allow_missing_val (bool): Skip val clips missing on disk.
+        keep_empty (bool): Keep frames with no visible box (empty GT).
+        frame_interval (int): Keep frame_idx % N == 0 (5 with keep_empty:
+            Mask2Map-B2D's 2 Hz set).
     """
     bench2drive_converter.create_bench2drive_infos(
         data_root=root_path,
@@ -84,6 +89,8 @@ def bench2drive_data_prep(
         with_lidar=with_lidar,
         max_sweeps=max_sweeps,
         allow_missing_val=allow_missing_val,
+        keep_empty=keep_empty,
+        frame_interval=frame_interval,
     )
 
 
@@ -146,6 +153,18 @@ parser.add_argument(
     default=False,
     help="Bench2Drive: skip val clips that are not on disk instead of failing",
 )
+parser.add_argument(
+    "--keep-empty-frames",
+    action="store_true",
+    default=False,
+    help="Bench2Drive: keep frames where no box is visible (the reference drops them)",
+)
+parser.add_argument(
+    "--frame-interval",
+    type=int,
+    default=1,
+    help="Bench2Drive: keep frame_idx %% N == 0; 5 + --keep-empty-frames is Mask2Map's 2 Hz set",
+)
 args = parser.parse_args()
 
 if __name__ == "__main__":
@@ -203,4 +222,6 @@ if __name__ == "__main__":
             with_lidar=not args.no_lidar,
             max_sweeps=args.max_sweeps,
             allow_missing_val=args.allow_missing_val,
+            keep_empty=args.keep_empty_frames,
+            frame_interval=args.frame_interval,
         )

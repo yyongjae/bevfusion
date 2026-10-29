@@ -112,7 +112,8 @@ the LiDAR `.pcd` -> `.bin` step, and the two-stage training recipe.
 #### Bench2Drive
 
 For the Bench2Drive (Base) port, whose BEV matches VAD / HiP-AD on B2D
-(x ±15 m, y ±30 m, 200 x 200), see [docs/BENCH2DRIVE.md](docs/BENCH2DRIVE.md):
+(x ±15 m, y ±30 m, 200 x 200) and whose frames, calibration and camera input
+match Mask2Map-B2D, see [docs/BENCH2DRIVE.md](docs/BENCH2DRIVE.md):
 download, info converter, coordinate conventions and the two-stage recipe.
 
 #### nuScenes

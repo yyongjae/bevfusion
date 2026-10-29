@@ -12,7 +12,8 @@
 #   -> det/default.yaml -> det/transfusion/secfpn/default.yaml
 # ============================================================
 
-max_epochs: 10
+# 2 Hz frames (47k per epoch): BEVFusion's nuScenes schedule length.
+max_epochs: 20
 
 input_modality:
   use_lidar: true

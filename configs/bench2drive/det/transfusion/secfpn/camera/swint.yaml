@@ -39,7 +39,7 @@ train_pipeline:
     resize_lim: ${augment2d.resize[0]}
     bot_pct_lim: [0.0, 0.0]
     rot_lim: ${augment2d.rotate}
-    rand_flip: true
+    rand_flip: ${augment2d.flip}
     is_train: true
   -
     type: GlobalRotScaleTrans
@@ -182,7 +182,7 @@ model:
         xbound: [-15.0, 15.0, 0.075]
         ybound: [-30.0, 30.0, 0.15]
         zbound: [-10.0, 10.0, 20.0]
-        dbound: [1.0, 40.0, 0.5]
+        dbound: [1.0, 35.0, 0.5]   # Mask2Map-B2D
         downsample: 2
   decoder:
     backbone:

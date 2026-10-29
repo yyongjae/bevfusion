@@ -9,31 +9,44 @@
 # VAD's bev_embed query q = h * 200 + w is teacher[:, :, x=w, y=h]: a
 # transpose, no flip.
 #
-# Only z differs from VAD's [-2, 2]: that slab cuts every return on traffic
-# lights (heads 3.3-5.4 m above the sensor, an evaluated class) and 2.8% of
-# the points in the ROI. z never touches the x/y grid. [-4, 6] puts the
-# ground (-1.84) 4 sigma inside the N(0, 0.5) z-translation augmentation and
-# keeps light tops (<= 4.9 m); at 0.25 m it is still 40 cells, so the sparse
-# shape stays 41 deep (256 BEV channels).
+# Data, calibration and camera input follow Mask2Map-B2D
+# (Mask2Map_b2d M2M_b2d_r50_1Phase_12ep.py, tools/b2d/create_b2d_infos.py):
+# its 2 Hz frame set and split, 6 cameras in its order at 0.5 scale, the same
+# LSS grid (x/y/z bounds [-15,15,0.075] / [-30,30,0.15] / [-10,10,20], /2) and
+# depth bins [1, 35, 0.5]. Its lidar2ego / cam2lidar / intrinsics /
+# points2lidar equal ours to 1e-16; its LSS BEV is ours transposed to
+# [B, C, Y, X].
+#
+# The LiDAR voxel z range [-4, 6] has no Mask2Map counterpart (it has no
+# LiDAR encoder; its z [-10, 10] is the LSS bound above). Every ROI return
+# lies inside [-4, 6], so it selects the same points at 0.25 m z cells; it
+# keeps the 41-deep sparse shape (256 BEV channels). VAD's [-2, 2] would cut
+# every traffic-light return (an evaluated class).
 # ============================================================
 
 dataset_type: Bench2DriveDataset
 dataset_root: data/bench2drive/   # -> Bench2Drive Base, holding v1/<clip>/
-info_root: data/bench2drive/infos/
+# Mask2Map-B2D's frames: every 5th (2 Hz) of every clip, incl. frames without
+# a visible box (47,358 train / 2,584 val); tools/create_data.py bench2drive
+# --keep-empty-frames --frame-interval 5. data/bench2drive/infos/ holds the
+# 10 Hz set of Bench2DriveZoo's prepare_B2D.py (VAD / HiP-AD) instead.
+info_root: data/bench2drive/infos_2hz/
 max_epochs: 20
 
 point_cloud_range: [-15.0, -30.0, -4.0, 15.0, 30.0, 6.0]
 voxel_size: [0.01875, 0.0375, 0.25]  # 1600 x 1600 x 40 -> /8 -> 200 x 200
-image_size: [352, 640]               # HiP-AD's B2D input, full vertical view
+image_size: [448, 800]               # Mask2Map-B2D: 1600 x 900 at 0.5 (450 rows; 448 for /32)
 
 # Previous LiDAR frames stacked onto each key frame (10 Hz, so 4 = 0.4 s).
 sweeps_num: 4
 
 augment2d:
-  # 1600 x 900 sources. 0.40 -> 640 x 360, cropped 8 rows to 352, which is
-  # HiP-AD's test view; HiP-AD trains on U(0.40, 0.47) as well.
-  resize: [[0.40, 0.47], [0.40, 0.40]]
-  rotate: [-5.4, 5.4]
+  # As Mask2Map-B2D (RandomScaleImageMultiViewImage 0.5, no image-plane
+  # augmentation in train or test): 1600 x 900 -> 800 x 450, of which the top
+  # 2 rows are cropped (Mask2Map pads to 480 instead).
+  resize: [[0.5, 0.5], [0.5, 0.5]]
+  rotate: [0.0, 0.0]
+  flip: false
   gridmask:
     prob: 0.0
     fixed_prob: true
@@ -128,7 +141,7 @@ train_pipeline:
     resize_lim: ${augment2d.resize[0]}
     bot_pct_lim: [0.0, 0.0]
     rot_lim: ${augment2d.rotate}
-    rand_flip: true
+    rand_flip: ${augment2d.flip}
     is_train: true
   -
     type: GlobalRotScaleTrans

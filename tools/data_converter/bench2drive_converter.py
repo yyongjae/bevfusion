@@ -348,7 +348,7 @@ def lidar_rel_path(folder_name, frame_idx):
 # Per-clip conversion
 # --------------------------------------------------------------------------- #
 
-def convert_clip(data_root, folder_name, with_lidar=True, max_sweeps=10):
+def convert_clip(data_root, folder_name, with_lidar=True, max_sweeps=10, keep_empty=False, frame_interval=1):
     """Convert one clip (``folder_name`` = ``'v1/<clip>'``) to info dicts.
 
     The body of the frame loop is ``prepare_B2D.preprocess`` verbatim
@@ -499,14 +499,23 @@ def convert_clip(data_root, folder_name, with_lidar=True, max_sweeps=10):
                 gt_ids.append(int(npc['id']))
 
         if len(gt_boxes) == 0:
-            continue
-
-        last_position_dict = position_dict.copy()
-        gt_ids = np.array(gt_ids)
-        gt_names = np.array(gt_names)
-        num_points_list = np.array(num_points_list)
-        gt_boxes = np.stack(gt_boxes)
-        npc2world = np.stack(npc2world_list)
+            if not keep_empty:
+                continue
+            # Kept with no boxes (Mask2Map's frame set has these). Like a
+            # dropped frame it does not move last_position_dict, so every
+            # other frame stays identical to the reference.
+            gt_ids = np.zeros(0, dtype=np.int64)
+            gt_names = np.zeros(0, dtype='<U1')
+            num_points_list = np.zeros(0, dtype=np.int64)
+            gt_boxes = np.zeros((0, 9))
+            npc2world = np.zeros((0, 4, 4))
+        else:
+            last_position_dict = position_dict.copy()
+            gt_ids = np.array(gt_ids)
+            gt_names = np.array(gt_names)
+            num_points_list = np.array(num_points_list)
+            gt_boxes = np.stack(gt_boxes)
+            npc2world = np.stack(npc2world_list)
         frame_data['gt_ids'] = gt_ids
         frame_data['gt_boxes'] = gt_boxes
         frame_data['gt_names'] = gt_names
@@ -521,7 +530,10 @@ def convert_clip(data_root, folder_name, with_lidar=True, max_sweeps=10):
             frame_data['lidar_path'] = lidar_rel_path(folder_name, frame_idx)
             frame_data['sweeps'] = _collect_sweeps(folder_name, frame_idx, world2lidar, raw_world2lidar, lidar_files, max_sweeps)
         final_data.append(frame_data)
-    return final_data
+    # Subsample only after the whole clip is converted: walker speeds come
+    # from the previous converted frame, so dropping frames earlier would
+    # change them.
+    return [f for f in final_data if f['frame_idx'] % frame_interval == 0]
 
 
 def _collect_sweeps(folder_name, frame_idx, world2lidar_cur, raw_world2lidar, lidar_files, max_sweeps):
@@ -566,20 +578,21 @@ def _worker_init():
 
 
 def _convert_clip_job(job):
-    data_root, folder_name, with_lidar, max_sweeps = job
+    data_root, folder_name, with_lidar, max_sweeps, keep_empty, frame_interval = job
     try:
-        return convert_clip(data_root, folder_name, with_lidar, max_sweeps)
+        return convert_clip(data_root, folder_name, with_lidar, max_sweeps, keep_empty, frame_interval)
     except Exception as e:
         raise RuntimeError('Bench2Drive conversion failed for {}: {!r}'.format(folder_name, e)) from e
 
 
-def generate_infos(folder_list, split_name, data_root, out_dir, workers=4, with_lidar=True, max_sweeps=10):
+def generate_infos(folder_list, split_name, data_root, out_dir, workers=4, with_lidar=True, max_sweeps=10,
+                   keep_empty=False, frame_interval=1):
     """Convert ``folder_list`` (in order) and write ``b2d_infos_<split>.pkl``.
 
     Clips are distributed over ``workers`` processes; results are gathered
     in ``folder_list`` order, so the output is deterministic.
     """
-    jobs = [(data_root, folder, with_lidar, max_sweeps) for folder in folder_list]
+    jobs = [(data_root, folder, with_lidar, max_sweeps, keep_empty, frame_interval) for folder in folder_list]
     infos = []
     t0 = time.time()
     # Always go through a pool (also for workers=1): results then take the
@@ -629,7 +642,8 @@ def get_split_folders(data_root, split_file, allow_missing_val=False):
     return train_list, val_list
 
 
-def create_bench2drive_infos(data_root, out_dir, split_file, workers=4, with_lidar=True, max_sweeps=10, allow_missing_val=False):
+def create_bench2drive_infos(data_root, out_dir, split_file, workers=4, with_lidar=True, max_sweeps=10, allow_missing_val=False,
+                             keep_empty=False, frame_interval=1):
     """Generate ``b2d_infos_train.pkl`` and ``b2d_infos_val.pkl`` in ``out_dir``.
 
     Args:
@@ -642,12 +656,18 @@ def create_bench2drive_infos(data_root, out_dir, split_file, workers=4, with_lid
         max_sweeps (int): Max previous frames per sample in ``sweeps``.
         allow_missing_val (bool): Skip val clips that are not on disk
             instead of failing.
+        keep_empty (bool): Keep frames in which no box passes the
+            visibility filter (with empty GT) instead of dropping them as
+            the reference does. The other frames are unchanged.
+        frame_interval (int): Keep only frames with ``frame_idx %
+            frame_interval == 0``. 5 with ``keep_empty`` gives Mask2Map-B2D's
+            2 Hz set (its tools/b2d/create_b2d_infos.py).
     """
     train_list, val_list = get_split_folders(data_root, split_file, allow_missing_val)
     os.makedirs(out_dir, exist_ok=True)
     print('Bench2Drive: {} train clips, {} val clips'.format(len(train_list), len(val_list)))
-    generate_infos(train_list, 'train', data_root, out_dir, workers, with_lidar, max_sweeps)
-    generate_infos(val_list, 'val', data_root, out_dir, workers, with_lidar, max_sweeps)
+    generate_infos(train_list, 'train', data_root, out_dir, workers, with_lidar, max_sweeps, keep_empty, frame_interval)
+    generate_infos(val_list, 'val', data_root, out_dir, workers, with_lidar, max_sweeps, keep_empty, frame_interval)
 
 
 if __name__ == '__main__':
@@ -659,6 +679,9 @@ if __name__ == '__main__':
     parser.add_argument('--max-sweeps', type=int, default=10)
     parser.add_argument('--no-lidar', action='store_true', help='omit lidar_path/sweeps (pure reference infos)')
     parser.add_argument('--allow-missing-val', action='store_true')
+    parser.add_argument('--keep-empty-frames', action='store_true', help='keep frames with no visible box')
+    parser.add_argument('--frame-interval', type=int, default=1, help='keep frame_idx %% N == 0 (5: 2 Hz)')
     args = parser.parse_args()
     create_bench2drive_infos(args.data_root, args.out_dir, args.split_file, args.workers,
-                             not args.no_lidar, args.max_sweeps, args.allow_missing_val)
+                             not args.no_lidar, args.max_sweeps, args.allow_missing_val,
+                             args.keep_empty_frames, args.frame_interval)

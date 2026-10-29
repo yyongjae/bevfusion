@@ -71,9 +71,9 @@ model:
         xbound: [-15.0, 15.0, 0.075]
         ybound: [-30.0, 30.0, 0.15]
         zbound: [-10.0, 10.0, 20.0]
-        # The farthest BEV corner is 33.5 m from the sensor; 40 m also covers
-        # what the train-time scale/translate augmentation pulls in.
-        dbound: [1.0, 40.0, 0.5]
+        # Mask2Map-B2D's depth bins (D = 68); the farthest BEV corner is
+        # 33.5 m from the sensor.
+        dbound: [1.0, 35.0, 0.5]
         # Height expansion is meant for sparse radar pillars; B2D supplies
         # real LiDAR z, which the depth input must keep.
         height_expand: false

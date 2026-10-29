@@ -293,7 +293,23 @@ Notes:
       list(ex.map(lambda f: open(os.path.join(root, f), "rb").read(), sorted(files)))
   PY
   ```
+- **Fix the Swin-T checkpoint once after downloading it.**
+  `swint-nuimages-pretrained.pth` already uses mmdet key names, so
+  `convert_weights: true` renames `patch_embed.proj` -> `projection` a second
+  time. The patch embedding then silently stays at random init (upstream
+  BEVFusion has the same bug). Renaming the keys back makes all 187 backbone
+  tensors load:
+  ```bash
+  python -c "import torch,collections as c; p='pretrained/swint-nuimages-pretrained.pth'; k=torch.load(p,map_location='cpu'); \
+  k['state_dict']=c.OrderedDict((n.replace('patch_embed.projection.','patch_embed.proj.'),v) for n,v in k['state_dict'].items()); torch.save(k,p)"
+  ```
 - `samples_per_gpu <= 8`: spconv indexes `B * 1600 * 1600 * 41` in int32.
+- Upstream code left as is, harmless with these configs:
+  - `HungarianAssigner3D` crashes on a sample with no GT. `filter_empty_gt`
+    keeps such samples out of training, so leave it on.
+  - `GridMask` would treat CHW tensors as HWC if `prob > 0`; its prob is 0.
+  - The LSS frustum is endpoint-aligned rather than token-centred, a shift
+    of at most half a stride-8 cell.
 - No CBGS: balancing would mostly repeat the rare `others` frames.
 - Fusion peaks at 40.5 of 48 GB at bs 4 with 800 x 448 images.
 - `sweeps_num` must be the same in both stages (`--sweeps_num N` overrides it).

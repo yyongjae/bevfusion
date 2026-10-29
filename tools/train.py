@@ -4,6 +4,11 @@ import os
 import random
 import time
 
+# One BLAS thread per process: data workers run small numpy matmuls, and
+# OpenBLAS's helper threads otherwise spin across all of them (~18 cores for
+# 16 B2D workers). Set before numpy loads; an explicit env value still wins.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import numpy as np
 import torch
 from mmcv import Config

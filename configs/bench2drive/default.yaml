@@ -28,8 +28,10 @@ dataset_type: Bench2DriveDataset
 dataset_root: data/bench2drive/   # -> Bench2Drive Base, holding v1/<clip>/
 # Mask2Map-B2D's frames: every 5th (2 Hz) of every clip, incl. frames without
 # a visible box (47,358 train / 2,584 val); tools/create_data.py bench2drive
-# --keep-empty-frames --frame-interval 5. data/bench2drive/infos/ holds the
-# 10 Hz set of Bench2DriveZoo's prepare_B2D.py (VAD / HiP-AD) instead.
+# --keep-empty-frames --frame-interval 5. Training still skips frames whose
+# GT is empty after the pipeline (filter_empty_gt; ~1.3% per epoch, mostly
+# frame 0); val keeps them. data/bench2drive/infos/ holds the 10 Hz set of
+# Bench2DriveZoo's prepare_B2D.py (VAD / HiP-AD) instead.
 info_root: data/bench2drive/infos_2hz/
 max_epochs: 20
 
@@ -277,7 +279,9 @@ data:
     object_classes: ${object_classes}
     modality: ${input_modality}
     eval_cfg: ${eval_cfg}
-    test_mode: false
+    # true: the eval hook's test_mode=True is only a default, and with false
+    # an empty-GT val frame is swapped for a random other frame.
+    test_mode: true
     with_velocity: true
     box_type_3d: LiDAR
   test:

@@ -399,9 +399,11 @@ class Bench2DriveDataset(Custom3DDataset):
         """
         info = self.data_infos[index]
 
-        # Drop boxes no LiDAR point hit, as VAD and HiP-AD do. Signs, lights
-        # and cones carry num_points = -1 and stay. Evaluation GT (load_gt)
-        # is built from the infos and keeps them, also as the students do.
+        # Drop boxes with num_points == 0, as VAD and HiP-AD do. CARLA counts
+        # only returns in the lower half of a vehicle box, so some of these
+        # cars still have roof returns. Signs, lights and cones carry
+        # num_points = -1 and stay. Evaluation GT (load_gt) is built from the
+        # infos and keeps them all, also as the students do.
         mask = np.asarray(info["num_points"]) != 0
         gt_bboxes_3d = np.array(info["gt_boxes"], dtype=np.float32).reshape(-1, 9)
         gt_bboxes_3d = gt_bboxes_3d[mask]
@@ -416,7 +418,7 @@ class Bench2DriveDataset(Custom3DDataset):
                 gt_labels_3d.append(self.CLASSES.index(cat))
             else:
                 gt_labels_3d.append(-1)
-        gt_labels_3d = np.array(gt_labels_3d)
+        gt_labels_3d = np.array(gt_labels_3d, dtype=np.int64)
 
         if not self.with_velocity:
             gt_bboxes_3d = gt_bboxes_3d[:, :7]

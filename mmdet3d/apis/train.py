@@ -1,6 +1,7 @@
 import torch
 from mmcv.parallel import MMDistributedDataParallel
 from mmcv.runner import (
+    HOOKS,
     DistSamplerSeedHook,
     EpochBasedRunner,
     GradientCumulativeFp16OptimizerHook,
@@ -11,6 +12,7 @@ from mmcv.runner import (
 )
 from mmdet3d.runner import CustomEpochBasedRunner
 
+from mmcv.utils import build_from_cfg
 from mmdet3d.utils import get_root_logger
 from mmdet.core import DistEvalHook
 from mmdet.datasets import build_dataloader, build_dataset, replace_ImageToTensor
@@ -98,6 +100,13 @@ def train_model(
     )
     if isinstance(runner, EpochBasedRunner):
         runner.register_hook(DistSamplerSeedHook())
+
+    # user-defined hooks, as in mmdet: [dict(type=..., priority=...), ...]
+    for hook_cfg in cfg.get("custom_hooks", []):
+        hook_cfg = hook_cfg.copy()
+        priority = hook_cfg.pop("priority", "NORMAL")
+        runner.register_hook(build_from_cfg(hook_cfg, HOOKS), priority=priority)
+        logger.info(f"registered custom hook {hook_cfg['type']} ({priority})")
 
     # register eval hooks
     if validate:

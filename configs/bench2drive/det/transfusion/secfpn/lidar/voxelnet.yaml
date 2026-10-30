@@ -98,9 +98,12 @@ model:
   encoders:
     camera: null
 
+# BEVFusion's 1e-4 (cyclic peak 1e-3) is for a batch of 32 (8 GPUs x 4).
+# This setup runs 16 (4 x 4), so the LR is scaled linearly to 5e-5 (peak 5e-4);
+# the first run at 1e-4 diverged near the cyclic peak (epoch 7, LR 9.3e-4).
 optimizer:
   type: AdamW
-  lr: 1.0e-4
+  lr: 5.0e-5
   weight_decay: 0.01
 
 optimizer_config:

@@ -188,9 +188,10 @@ model:
     backbone:
       in_channels: 80
 
+# BEVFusion's 2e-4 is for a batch of 32 (8 GPUs x 4); scaled to 16 (4 x 4).
 optimizer:
   type: AdamW
-  lr: 2.0e-4
+  lr: 1.0e-4
   weight_decay: 0.01
   paramwise_cfg:
     custom_keys:

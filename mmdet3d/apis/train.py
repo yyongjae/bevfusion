@@ -10,7 +10,7 @@ from mmcv.runner import (
     build_optimizer,
     build_runner,
 )
-from mmdet3d.runner import CustomEpochBasedRunner
+from mmdet3d.runner import CustomEpochBasedRunner, FlooredFp16OptimizerHook
 
 from mmcv.utils import build_from_cfg
 from mmdet3d.utils import get_root_logger
@@ -79,6 +79,10 @@ def train_model(
     if fp16_cfg is not None:
         if "cumulative_iters" in cfg.optimizer_config:
             optimizer_config = GradientCumulativeFp16OptimizerHook(
+                **cfg.optimizer_config, **fp16_cfg, distributed=distributed
+            )
+        elif "min_loss_scale" in fp16_cfg:
+            optimizer_config = FlooredFp16OptimizerHook(
                 **cfg.optimizer_config, **fp16_cfg, distributed=distributed
             )
         else:

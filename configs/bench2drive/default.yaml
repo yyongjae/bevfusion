@@ -254,6 +254,10 @@ test_pipeline:
 
 fp16:
   loss_scale: dynamic
+  # Floor for the dynamic scale (FlooredFp16OptimizerHook): without it a
+  # burst of skipped steps drives it to 0, where torch 1.10 writes NaN into
+  # every weight.
+  min_loss_scale: 1.0
 
 # Keep every epoch: the first run diverged at epoch 7 and, with only the
 # latest checkpoint kept, lost its last good weights.

@@ -214,6 +214,18 @@ class MultiheadAttention(nn.Module):
         - attn_output_weights: :math:`(N, L, S)` where N is the batch size,
           L is the target sequence length, S is the source sequence length.
         """
+        # Run the whole attention in fp32. Under fp16 autocast the q.k^T scores
+        # (multi_head_attention_forward) overflow 65504 -> +inf -> NaN softmax
+        # once the decoder features have grown late in training (Bench2Drive
+        # LiDAR: epoch 11, self-attention scores up to ~1.2e5). One NaN query
+        # then reaches every sample through the BN1d prediction heads.
+        if torch.is_autocast_enabled() or query.dtype == torch.half:
+            with torch.cuda.amp.autocast(enabled=False):
+                return self.forward(
+                    query.float(), key.float(), value.float(),
+                    key_padding_mask=key_padding_mask, need_weights=need_weights,
+                    attn_mask=attn_mask if attn_mask is None or attn_mask.dtype == torch.bool
+                    else attn_mask.float())
         if hasattr(self, '_qkv_same_embed_dim') and self._qkv_same_embed_dim is False:
             return multi_head_attention_forward(
                 query, key, value, self.embed_dim, self.num_heads,

@@ -43,13 +43,19 @@ class NonFiniteGuardHook(Hook):
     Bench2Drive run did this at the peak of the cyclic LR (epoch 7 of 20) and
     then spent 13 epochs, plus the whole fusion stage, on NaN weights.
 
-    Every ``interval`` iterations the weights and floating-point buffers
-    (BN running statistics, which a single NaN batch poisons for evaluation and
-    checkpoints) are checked. It raises on any non-finite tensor, or if the
-    loss was non-finite for ``patience`` iterations in a row since the last
-    check. The job then exits non-zero and the previous epoch's checkpoint
-    stays the last one written. The check runs on the same iterations on every
-    rank, which agree through an all-reduce.
+    Every ``interval`` iterations and at the end of every epoch (before the
+    checkpoint and evaluation hooks when registered at ABOVE_NORMAL), on the
+    same iterations on every rank:
+
+    - non-finite weights, or a run of ``patience`` non-finite losses since the
+      last check, abort the run, so the previous epoch's checkpoint stays the
+      last one written;
+    - non-finite floating-point buffers (BN running statistics) are repaired by
+      copying all buffers from the lowest rank whose buffers are finite. One
+      overflowing batch poisons them even though GradScaler skips its step;
+      with ``broadcast_buffers=False`` they would stay poisoned on that rank
+      and reach evaluation and checkpoints through rank 0. If no rank has
+      finite buffers the run aborts.
 
     Args:
         interval (int): Iterations between checks.
@@ -69,19 +75,48 @@ class NonFiniteGuardHook(Hook):
         else:
             self.bad_losses = 0
         self.streak = self.streak or self.bad_losses >= self.patience
+        if self.every_n_iters(runner, self.interval):
+            self._check(runner)
 
-        if not self.every_n_iters(runner, self.interval):
-            return
-        tensors = list(runner.model.named_parameters()) + [
-            (name, buf) for name, buf in runner.model.named_buffers() if buf.is_floating_point()
-        ]
-        bad = [name for name, t in tensors if not torch.isfinite(t).all()]
-        failed = torch.tensor(float(bool(bad) or self.streak), device=tensors[0][1].device)
-        if dist.is_available() and dist.is_initialized():
+    def after_train_epoch(self, runner):
+        self._check(runner)
+
+    def _check(self, runner):
+        model = runner.model
+        params = list(model.named_parameters())
+        buffers = [(n, b) for n, b in model.named_buffers() if b.is_floating_point()]
+        bad_params = [n for n, p in params if not torch.isfinite(p).all()]
+        bad_buffers = [n for n, b in buffers if not torch.isfinite(b).all()]
+        device = params[0][1].device
+
+        distributed = dist.is_available() and dist.is_initialized()
+        rank = dist.get_rank() if distributed else 0
+        world = dist.get_world_size() if distributed else 1
+        failed = torch.tensor(float(bool(bad_params) or self.streak), device=device)
+        buffers_bad = torch.zeros(world, device=device)
+        buffers_bad[rank] = float(bool(bad_buffers))
+        if distributed:
             dist.all_reduce(failed, op=dist.ReduceOp.MAX)
+            dist.all_reduce(buffers_bad, op=dist.ReduceOp.MAX)
+
         if failed.item() > 0:
             raise RuntimeError(
                 f"training diverged at iter {runner.iter + 1} (epoch {runner.epoch + 1}): "
-                f"{len(bad)} non-finite tensors on this rank, e.g. {bad[:3]}; "
+                f"{len(bad_params)} non-finite weights on this rank, e.g. {bad_params[:3]}; "
                 f"{'a' if self.streak else 'no'} run of {self.patience}+ non-finite losses"
+            )
+        if buffers_bad.sum().item() == 0:
+            return
+        clean = (buffers_bad == 0).nonzero()
+        if len(clean) == 0:
+            raise RuntimeError(
+                f"non-finite buffers on every rank at iter {runner.iter + 1}, e.g. {bad_buffers[:3]}"
+            )
+        src = int(clean[0].item())
+        for _, buf in buffers:
+            dist.broadcast(buf, src)
+        if bad_buffers:
+            runner.logger.warning(
+                f"iter {runner.iter + 1}: replaced {len(bad_buffers)} non-finite buffers "
+                f"(e.g. {bad_buffers[:2]}) on rank {rank} with rank {src}'s"
             )

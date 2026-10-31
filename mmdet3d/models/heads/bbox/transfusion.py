@@ -67,10 +67,16 @@ class TransFusionHead(nn.Module):
         train_cfg=None,
         test_cfg=None,
         bbox_coder=None,
+        fp32=False,
     ):
         super(TransFusionHead, self).__init__()
 
         self.fp16_enabled = False
+        # Run the head in fp32 even under fp16 training. Its convs have no norm
+        # between shared_conv and the heatmap conv, so their outputs grow with
+        # the weights. On Bench2Drive the heatmap conv reached 1/14 of the fp16
+        # limit by epoch 11, and an outlier batch overflowed it.
+        self.fp32 = fp32
 
         self.num_classes = num_classes
         self.num_proposals = num_proposals
@@ -415,7 +421,12 @@ class TransFusionHead(nn.Module):
         """
         if isinstance(feats, torch.Tensor):
             feats = [feats]
-        res = multi_apply(self.forward_single, feats, [None], [metas])
+        if self.fp32:
+            with torch.cuda.amp.autocast(enabled=False):
+                feats = [feat.float() for feat in feats]
+                res = multi_apply(self.forward_single, feats, [None], [metas])
+        else:
+            res = multi_apply(self.forward_single, feats, [None], [metas])
         assert len(res) == 1, "only support one level features."
         return res
 

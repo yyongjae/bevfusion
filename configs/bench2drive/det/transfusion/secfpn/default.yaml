@@ -70,6 +70,9 @@ model:
       dropout: 0.1
       bn_momentum: 0.1
       activation: relu
+      # fp32 head under fp16 training: its un-normalised conv outputs grow
+      # until an outlier batch overflows fp16 (seen at epoch 12).
+      fp32: true
       train_cfg:
         dataset: Bench2Drive
         point_cloud_range: ${point_cloud_range}

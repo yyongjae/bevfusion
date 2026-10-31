@@ -271,6 +271,7 @@ custom_hooks:
     type: NonFiniteGuardHook
     interval: 50
     patience: 20
+    priority: ABOVE_NORMAL   # its epoch-end check runs before checkpoint and eval
 
 # No CBGS: B2D is 10 Hz (~235k train frames, as VAD and HiP-AD train on),
 # and class-balancing would mostly repeat the rare `others` frames.

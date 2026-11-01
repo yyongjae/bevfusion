@@ -317,6 +317,55 @@ Notes:
   the heatmap head has no prior-bias init (upstream). It recovers, and the
   overfit check below converged.
 
+### fp16 stability (why the configs look the way they do)
+
+The first two LiDAR runs diverged to NaN: at epoch 7 at lr 1e-4, and at epoch
+11 after the LR was halved to 5e-5. An instrumented resume from the last good
+checkpoint traced the chain:
+
+1. The head's tensors grow over training (shared_conv weight norm 6.9 -> 36
+   from epoch 1 to 10).
+2. The decoder attention scores q.k^T, computed in fp16, passed 65504 and gave
+   +inf, then a NaN softmax.
+3. The BN1d prediction heads spread that one NaN query to the whole GPU
+   batch, so the step was skipped.
+4. torch 1.10's GradScaler halves the scale on every skip with no floor.
+   - At small scales the fp16 backward underflows and damages the weights.
+   - At scale <= 2^-128, inv_scale is inf, and zero gradients unscale to NaN
+     without setting found_inf. One step then made every weight NaN.
+
+What is in place now:
+- **fp32 attention and head.** `MultiheadAttention` runs in fp32 under
+  autocast. `TransFusionHead(fp32: true)` runs the whole head in fp32: its
+  heatmap conv sits on shared_conv with no norm in between and was the next
+  closest to overflow, at 14x headroom. The rest of the network keeps >= 50x
+  headroom in fp16.
+- **Loss-scale floor.** `fp16.min_loss_scale: 1.0` (FlooredFp16OptimizerHook)
+  stops the scale from collapsing, and the scale is logged as `loss_scale`.
+- **`NonFiniteGuardHook`.** It checks weights and buffers every 50 iterations
+  and at epoch end.
+  - NaN BN running stats on one rank are copied from a clean rank.
+  - Non-finite weights, or 20 NaN losses in a row, abort the run.
+- **Rollback.** Every epoch is checkpointed, so a run can roll back.
+
+The LR (5e-5 LiDAR, 1e-4 fusion) is also scaled to the batch of 16; BEVFusion's
+values are for 32.
+
+### Results (2 Hz val, 2,584 frames, BEV ROI)
+
+`runs/b2d-2hz-lidar/epoch_20.pth` (LiDAR) and `runs/b2d-2hz-fusion/epoch_6.pth`
+(fusion teacher):
+
+| | mAP | NDS | mATE | mASE | mAOE | mAVE | car | van | truck | bicycle | sign | cone | light | ped |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| LiDAR, 20 ep | 0.711 | 0.644 | 0.298 | 0.217 | 0.245 | 0.994 | 0.936 | 0.793 | 0.297 | 0.979 | 0.906 | 0.932 | 0.197 | 0.793 |
+| fusion, +6 ep | **0.758** | **0.681** | 0.231 | 0.227 | 0.258 | 0.942 | 0.939 | 0.916 | 0.494 | 0.981 | 0.912 | 0.929 | 0.388 | 0.793 |
+
+AP is at 2 m. The camera doubles traffic-light AP: LiDAR sees few lights
+because of its +10 degree upper field of view. Car AP is near its 0.878-0.889
+ceiling (see section 6). Wall time on 4 x A6000: LiDAR ~0.92 s/iter, fusion
+~1.85 s/iter.
+
 ---
 
 ## 6. Evaluation protocol

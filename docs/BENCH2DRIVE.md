@@ -253,6 +253,10 @@ torchpack dist-run -np 4 python tools/train.py \
     --model.encoders.camera.backbone.init_cfg.checkpoint pretrained/swint-nuimages-pretrained.pth \
     --run-dir runs/b2d-camera
 
+# both stages in one go, with a sanity gate between them
+# (RESUME_FROM=runs/b2d-2hz-lidar/epoch_N.pth continues stage 1)
+tools/bench2drive/train_2hz.sh
+
 # evaluation (tools/test.py now takes the same --key value overrides)
 torchpack dist-run -np 4 python tools/test.py <config> runs/b2d-fusion/latest.pth --eval bbox
 ```

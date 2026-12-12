@@ -71,10 +71,11 @@ voxel_size: [0.08, 0.08, 0.2]
 image_size: [256, 704]
 
 # Cameras fed to the model. NAVSIM's standard front view is the three front
-# cameras; set to null (or list all eight) for full 360 degree coverage. With
-# the front three, the rear half of the 360-degree BEV is LiDAR-only;
-# camera+lidar/swint_convfuser_8cam.yaml lists all eight. Keep this value:
-# lidar/voxelnet_64m.yaml inherits it.
+# cameras; set to null (or list all eight) for full 360 degree coverage. The
+# 360 camera configs (camera+lidar/swint_convfuser.yaml, camera/swint.yaml) list
+# all eight themselves; this front-three value only reaches configs that read no
+# images (lidar/*.yaml: calibration for the disabled camera_fov filter) and the
+# front-3 / 64 m variants. Keep it: lidar/voxelnet_64m.yaml inherits it.
 camera_names:
   - CAM_F0
   - CAM_L0

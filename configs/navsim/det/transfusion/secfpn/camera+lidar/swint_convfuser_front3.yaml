@@ -1,0 +1,15 @@
+# ============================================================
+# BEVFusion | NAVSIM | Camera+LiDAR | front-3 cameras
+# ============================================================
+# Same as swint_convfuser.yaml (360-degree +-32 m grid) but with NAVSIM's
+# standard front view only (CAM_F0 + CAM_L0 + CAM_R0), the cameras the NAVSIM
+# baselines and the PARA-SSR student see. The rear half of the BEV is
+# LiDAR-only. Default batch (4 per GPU from camera+lidar/default.yaml);
+# train_navsim_360.sh with CAMS=3 runs it at 3 per GPU x 2 accumulation.
+#
+#   CAMS=3 ./train_navsim_360.sh          # -> runs/navsim-fusion-360-front3
+# ============================================================
+camera_names:
+  - CAM_F0
+  - CAM_L0
+  - CAM_R0

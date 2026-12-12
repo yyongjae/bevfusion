@@ -1,31 +1,44 @@
 # ============================================================
-# BEVFusion | NAVSIM | Camera+LiDAR | front-3 cameras (default)
+# BEVFusion | NAVSIM | Camera+LiDAR | all 8 cameras (default)
 # ============================================================
 # The BEV distillation teacher on the 360-degree +-32 m grid (100 x 100,
-# 0.64 m). Uses NAVSIM's standard front view (CAM_F0 + CAM_L0 + CAM_R0), so the
-# rear half of the BEV is LiDAR-only; swint_convfuser_8cam.yaml covers it with
-# cameras too.
+# 0.64 m). Reads all eight camera directions, so camera features cover the
+# whole BEV, rear included. swint_convfuser_front3.yaml is the variant with
+# NAVSIM's standard front view only (CAM_F0 + CAM_L0 + CAM_R0), whose rear
+# half is LiDAR-only.
+#
+# Eight views cost roughly 2.7x the camera branch of the front three, hence
+# 2 samples per GPU (x 4 GPUs x 3 accumulation = 24 per step in
+# train_navsim_360.sh).
 #
 # Both stages, resumable: ./train_navsim_360.sh. By hand:
 #
 # Stage 1 (LiDAR-only, run this first):
-#   torchpack dist-run -np 2 python tools/train.py \
+#   torchpack dist-run -np 4 python tools/train.py \
 #       configs/navsim/det/transfusion/secfpn/lidar/voxelnet.yaml \
 #       --run-dir runs/navsim-lidar-only-360
 #
 # Stage 2 (this config):
-#   torchpack dist-run -np 2 python tools/train.py \
+#   torchpack dist-run -np 4 python tools/train.py \
 #       configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml \
 #       --model.encoders.camera.backbone.init_cfg.checkpoint \
 #           pretrained/swint-nuimages-pretrained.pth \
+#       --optimizer_config.cumulative_iters 3 --lr_config.warmup_iters 1500 \
 #       --load_from runs/navsim-lidar-only-360/latest.pth \
 #       --run-dir runs/navsim-fusion-360
 #
 # Cache the teacher BEV: ./cache_navsim_360.sh (tools/cache_teacher_bev.py;
 # manifest.json states the row window)
 # ============================================================
-
 camera_names:
   - CAM_F0
   - CAM_L0
   - CAM_R0
+  - CAM_L1
+  - CAM_R1
+  - CAM_L2
+  - CAM_R2
+  - CAM_B0
+data:
+  samples_per_gpu: 2
+  workers_per_gpu: 4

@@ -324,7 +324,7 @@ CUDA_VISIBLE_DEVICES=0,1 torchpack dist-run -np 2 python tools/train.py \
 ```
 
 `pretrained/swint-nuimages-pretrained.pth` 는 이미 받아져 있다 (`tools/download_pretrained.sh`).
-8개 카메라를 다 쓰려면 config를 `swint_convfuser_8cam.yaml` 로 바꾼다.
+8개 카메라를 다 쓰려면 config를 `swint_convfuser_8cam.yaml` 로 바꾼다. (navsim-360 브랜치: `swint_convfuser.yaml`이 8대 기본, 전방 3대는 `swint_convfuser_front3.yaml`)
 
 ### 3. camera only (LiDAR 없이)
 

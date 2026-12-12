@@ -195,10 +195,11 @@ bev_roi: null
   LiDAR supervises the rear: about 41% of the boxes inside +-32 m have
   `x < 0` (40 trainval logs, every 4th frame).
 * **Augmentation is upstream's**: both `RandomFlip3D` mirrors, +-45 degrees
-  yaw, scale 0.9-1.1, translate 0.5. With the front-3 rig the camera footprint
-  moves around the grid during training (behind the ego after an x-mirror);
-  labels and `lidar_aug_matrix` follow. At test time the rear is LiDAR-only;
-  `swint_convfuser_8cam.yaml` fills it with cameras.
+  yaw, scale 0.9-1.1, translate 0.5. Labels and `lidar_aug_matrix` follow
+  the mirrors and yaw; with all eight cameras (the default) every direction
+  stays observed. With the front-3 rig (`swint_convfuser_front3.yaml`) the
+  camera footprint moves around the grid (behind the ego after an x-mirror)
+  and at test time the rear is LiDAR-only.
 * **`camera_fov` is off** (next section).
 * **`max_voxels` is `[240000, 240000]`.** Non-empty voxels with 2 sweeps on the
   raw clouds: mean ~120k, p90 ~140k, max ~165k (worst case over scale/yaw aug),
@@ -275,7 +276,8 @@ The near field dominates because the forward-facing cameras cannot look down far
 enough, and the LiDAR sees those objects perfectly -- which is why this is off
 for a camera+LiDAR teacher.
 
-Enabling it on the 360 grid with the front-3 rig needs
+It stays off with all eight cameras too. Enabling it on the 360 grid with the
+front-3 rig needs
 `apply_within: [0.0, -32.0, 32.0, 32.0]`; with `null` it removes 45.6% of
 targets (every rear box) against 3.3%.
 
@@ -342,12 +344,15 @@ something the student needs matched.
 ## 5. Training
 
 Two stages, following the upstream BEVFusion recipe. `train_navsim_360.sh`
-chains both on 4 GPUs at 24 samples per optimizer step and resumes when re-run:
+chains both on 4 GPUs at 24 samples per optimizer step and resumes when re-run.
+Stage 2 uses all eight cameras by default (2/GPU x 3 accumulation);
+`CAMS=3` trains the front-3 variant instead (3/GPU x 2) into its own run dir:
 
 ```bash
 setsid nohup ./train_navsim_360.sh > runs/navsim-360_chain.log 2>&1 &
 SMOKE=1 ./train_navsim_360.sh                # 1-epoch dry run of both stages
 S1_BS=3 S1_ACC=2 ./train_navsim_360.sh       # if stage 1 runs out of memory at 6/GPU
+CAMS=3 ./train_navsim_360.sh                 # front-3 stage 2 -> runs/navsim-fusion-360-front3
 ```
 
 Stage 1 alone (the 360-degree LiDAR-only weights) is `train_navsim_360_lidar.sh`
@@ -362,11 +367,12 @@ torchpack dist-run -np 2 python tools/train.py \
     configs/navsim/det/transfusion/secfpn/lidar/voxelnet.yaml \
     --run-dir runs/navsim-lidar-only-360
 
-# stage 2 -- camera + LiDAR (the teacher)
-torchpack dist-run -np 2 python tools/train.py \
+# stage 2 -- camera + LiDAR (the teacher, all 8 cameras, 2/GPU)
+torchpack dist-run -np 4 python tools/train.py \
     configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml \
     --model.encoders.camera.backbone.init_cfg.checkpoint \
         pretrained/swint-nuimages-pretrained.pth \
+    --optimizer_config.cumulative_iters 3 --lr_config.warmup_iters 1500 \
     --load_from runs/navsim-lidar-only-360/latest.pth \
     --run-dir runs/navsim-fusion-360
 ```
@@ -374,10 +380,9 @@ torchpack dist-run -np 2 python tools/train.py \
 The front-only 64 m variant is `./train_navsim_64m.sh`.
 
 Camera-only (no LiDAR on disk yet) uses the same head and class set, so the
-cached teacher tensors have identical shapes either way. With the front three
-cameras the rear half of the 360 grid is unobservable but still labelled; pass
-`--camera_fov.enabled True` or use the eight-camera `camera_names` list for a
-meaningful camera-only number:
+cached teacher tensors have identical shapes either way. It reads all eight
+cameras; with only the front three the rear half of the 360 grid would be
+unobservable but still labelled (then also pass `--camera_fov.enabled True`):
 
 ```bash
 torchpack dist-run -np 2 python tools/train.py \
@@ -389,18 +394,24 @@ torchpack dist-run -np 2 python tools/train.py \
 
 ### Choosing the camera set
 
-`camera_names` in `configs/navsim/default.yaml` picks which of the eight
-cameras reach the model, in order:
+`camera_names` picks which of the eight cameras reach the model, in order.
+The 360 camera configs set it themselves:
 
-```yaml
-camera_names: [CAM_F0, CAM_L0, CAM_R0]   # NAVSIM's standard front view
-```
+| config | cameras |
+| --- | --- |
+| `camera+lidar/swint_convfuser.yaml` (default teacher) | all eight: F0, L0, R0, L1, R1, L2, R2, B0 |
+| `camera+lidar/swint_convfuser_front3.yaml` | F0, L0, R0 (NAVSIM's standard front view, the student's input) |
+| `camera/swint.yaml` | all eight |
+
+`configs/navsim/default.yaml` keeps the front three; that value only reaches
+configs that read no images (`lidar/*.yaml`, which use the calibration for the
+disabled `camera_fov` filter) and the front-only 64 m variant. The info files
+carry all eight cameras (`navsim_converter.py --cameras` default).
 
 BEVFusion is camera-count agnostic -- `DepthLSSTransform` lifts each view into
 the shared BEV grid using its own intrinsics/extrinsics, so `N` is just a
-tensor dimension. The BEV is 360 degrees for both modalities: with the front
-three cameras the rear half is LiDAR-only, and `swint_convfuser_8cam.yaml` puts
-camera features there too.
+tensor dimension. Eight views cost roughly 2.7x the camera branch of three,
+which is why the eight-camera teacher runs 2 samples per GPU.
 
 ---
 
@@ -409,7 +420,8 @@ camera features there too.
 The BEV cache (npz per frame + `manifest.json`) for the 360 teacher:
 
 ```bash
-./cache_navsim_360.sh          # val + train -> $OUT/cache_{val,train}_360
+./cache_navsim_360.sh          # val + train -> $OUT/cache_{val,train}_360 (8-camera teacher)
+CAMS=3 ./cache_navsim_360.sh   # front-3 teacher -> $OUT/cache_{val,train}_360_front3
 
 # or directly
 torchpack dist-run -np 4 python tools/cache_teacher_bev.py \

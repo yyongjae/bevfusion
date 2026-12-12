@@ -5,11 +5,12 @@
 #
 #   val   -> $OUT/cache_val_360    (navtest, 12,146)
 #   train -> $OUT/cache_train_360  (navtrain, 103,288)
+# CAMS=3 caches the front-3 teacher (swint_convfuser_front3.yaml) to *_360_front3.
 #
 # Not cache_{split}_100x100: that name holds the 64 m cache, and --skip-existing
 # would keep its files.
 #
-#   setsid nohup ./cache_navsim_360.sh > runs/cache_360/chain.log 2>&1 &
+#   setsid nohup ./cache_navsim_360.sh > runs/cache_360.log 2>&1 &
 #
 # Teacher rows 50..99 are x = 0..32 m (rows 0..49 are behind the ego). The 200
 # proposals cover the whole grid, so forward-only consumers drop pred_boxes_3d with
@@ -30,17 +31,23 @@ export CUDA_VISIBLE_DEVICES=${GPUS:-0,1,2,3,4,5,6,7}
 export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF-expandable_segments:True}
 NP=$(echo "$CUDA_VISIBLE_DEVICES" | tr ',' '\n' | wc -l)
 
-CFG=configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml
-CKPT=${CKPT:-runs/navsim-fusion-360/epoch_20.pth}
+# CAMS=8 (default): the 8-camera teacher; CAMS=3: the front-3 one.
+case "${CAMS:-8}" in
+    8) CFG=configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml
+       CKPT=${CKPT:-runs/navsim-fusion-360/epoch_20.pth}; SFX=360 ;;
+    3) CFG=configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser_front3.yaml
+       CKPT=${CKPT:-runs/navsim-fusion-360-front3/epoch_20.pth}; SFX=360_front3 ;;
+    *) echo "CAMS must be 8 or 3" >&2; exit 1 ;;
+esac
 PCR=(--model.heads.object.bbox_coder.post_center_range "[-1000.0,-1000.0,-1000.0,1000.0,1000.0,1000.0]")
 OUT=${OUT:-/workspace/teacher_cache/bevfusion}
-LOGDIR=runs/cache_360
+LOGDIR=runs/cache_$SFX
 mkdir -p "$LOGDIR" "$OUT"
 EVENTS=$LOGDIR/chain.events
 log() { echo "[$(TZ=Asia/Seoul date '+%F %T KST')] $*" | tee -a "$EVENTS"; }
 
 for split in ${SPLITS:-val train}; do
-    dir=$OUT/cache_${split}_360
+    dir=$OUT/cache_${split}_$SFX
     for attempt in 1 2 3; do
         log "$split: attempt $attempt on $NP GPUs -> $dir"
         torchpack dist-run -np "$NP" python tools/cache_teacher_bev.py "$CFG" "$CKPT" \

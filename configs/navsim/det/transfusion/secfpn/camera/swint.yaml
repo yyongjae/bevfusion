@@ -11,15 +11,23 @@
 #       --model.encoders.camera.backbone.init_cfg.checkpoint \
 #           pretrained/swint-nuimages-pretrained.pth
 #
-# On the 360-degree grid the three front cameras see no rear, but the rear
-# labels stay (camera_fov is off by default), so the rear half is unlearnable
-# here and scores as missed. For a meaningful camera-only number pass
+# Reads all eight cameras, so the rear of the 360-degree grid is observed. With
+# only the front three (CAM_F0, CAM_L0, CAM_R0) the rear labels would stay
+# (camera_fov is off) but be unlearnable; in that case also pass
 #   --camera_fov.enabled True      (eval_cfg follows by interpolation)
-# or copy the eight-camera camera_names list from
-# camera+lidar/swint_convfuser_8cam.yaml into this file.
 # ============================================================
 
 max_epochs: 20
+
+camera_names:
+  - CAM_F0
+  - CAM_L0
+  - CAM_R0
+  - CAM_L1
+  - CAM_R1
+  - CAM_L2
+  - CAM_R2
+  - CAM_B0
 
 input_modality:
   use_lidar: false

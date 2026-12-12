@@ -113,6 +113,15 @@ GPUS=0,1,2,3 setsid nohup ./train_navsim_360.sh > runs/navsim-360_chain.log 2>&1
 - 다시 실행하면 이어서 학습 (끝난 stage는 skip, 중단된 stage는 `latest.pth`부터, 최대 3회 재시도).
 - 환경 변수: `VENV`(기본 `/venv/bevfusion`, 없으면 현재 PATH의 python), torch < 2.1이면 `PYTORCH_CUDA_ALLOC_CONF= ` 로 비워서 실행.
 
+**LiDAR만 학습 (stage 1만)**: `train_navsim_360_lidar.sh`
+```bash
+GPUS=0,1,2,3 setsid nohup ./train_navsim_360_lidar.sh > runs/navsim-lidar-only-360_chain.log 2>&1 &
+BS=3 ACC=2 ./train_navsim_360_lidar.sh             # OOM이면 (GPUS×BS×ACC = 24 유지)
+SMOKE=1 ./train_navsim_360_lidar.sh                # 1 epoch dry run
+```
+결과는 `runs/navsim-lidar-only-360`(위 stage 1과 같은 폴더). 나중에 `train_navsim_360.sh`를 돌리면
+stage 1을 건너뛰고 이 체크포인트로 stage 2부터 시작한다.
+
 ### 3.4 평가 / teacher 캐싱
 ```bash
 torchpack dist-run -np 4 python tools/test.py configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml \

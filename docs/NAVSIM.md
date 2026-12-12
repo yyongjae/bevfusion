@@ -350,6 +350,10 @@ SMOKE=1 ./train_navsim_360.sh                # 1-epoch dry run of both stages
 S1_BS=3 S1_ACC=2 ./train_navsim_360.sh       # if stage 1 runs out of memory at 6/GPU
 ```
 
+Stage 1 alone (the 360-degree LiDAR-only weights) is `train_navsim_360_lidar.sh`
+(`BS` / `ACC` instead of `S1_BS` / `S1_ACC`). It writes the same
+`runs/navsim-lidar-only-360`, so `train_navsim_360.sh` later skips stage 1.
+
 By hand:
 
 ```bash

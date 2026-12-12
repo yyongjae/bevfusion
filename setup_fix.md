@@ -410,6 +410,8 @@ smoke의 mAP 0.0은 정상이다 — 64프레임 x 1 epoch x random init이며, 
 
 ## 전방 전용 BEV로 전환 (설계 변경)
 
+> navsim-360 브랜치는 이 전환을 되돌린다 (before 열 + flip 양방향, ±45°). 전방 전용은 *_64m 설정과 navsim-100x100-cache 브랜치에 남아 있다 — docs/NAVSIM.md §4.
+
 학습 시간 때문에 360° 인코딩을 버리고 전방만 계산하도록 바꿨다.
 
 | 항목 | before | after |

@@ -1,9 +1,9 @@
 # ============================================================
 # BEVFusion | NAVSIM | Camera+LiDAR | SwinT + ConvFuser | all 8 cameras
 # ============================================================
-# Same as swint_convfuser.yaml but reads all eight camera directions. Features
-# are still pooled only into the configured front-only BEV ROI. Roughly 2.7x
-# the camera-branch cost of the front-three variant.
+# Same as swint_convfuser.yaml but reads all eight camera directions, so camera
+# features cover the whole 360-degree BEV, not only its front. Roughly 2.7x the
+# camera-branch cost of the front-three variant.
 # ============================================================
 
 camera_names:

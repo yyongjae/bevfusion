@@ -594,8 +594,10 @@ class ObjectFOVFilter:
         # ``[x_min, y_min, x_max, y_max]``: restrict the filter to boxes whose
         # centre falls in this BEV rectangle, leaving the rest untouched. This
         # can preserve rear LiDAR supervision on a 360-degree grid while
-        # trimming only its queried front region. ``None`` filters everywhere,
-        # which is appropriate for the current front-only NAVSIM grid.
+        # trimming only its queried front region. ``None`` filters everywhere --
+        # right for a front-only grid; on the 360-degree grid with the front
+        # cameras it also deletes every rear box, so pass the camera footprint
+        # (e.g. ``[0, -32, 32, 32]``).
         self.apply_within = (
             None if apply_within is None else np.asarray(apply_within, dtype=np.float64)
         )

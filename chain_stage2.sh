@@ -10,8 +10,16 @@
 #   ./chain_stage2.sh <pid>        # or watch a specific pid
 #
 # Run it in its own tmux window; it prints to stdout and to chain_stage2.log.
+#
+# Front-only 50 x 100 helper from navsim-100x100-cache. On the navsim-360 branch
+# swint_convfuser.yaml is the 360-degree config, so this would start a 360 stage 2
+# from a 50 x 100 stage-1 checkpoint into a "-50x100" directory; it therefore
+# exits immediately here. Use ./train_navsim_360.sh.
 
 set -u
+
+echo "chain_stage2.sh is the front-only 50 x 100 helper; on navsim-360 use ./train_navsim_360.sh" >&2
+exit 1
 
 STAGE1_DIR="runs/navsim-lidar-only-50x100"
 STAGE2_DIR="runs/navsim-fusion-50x100"

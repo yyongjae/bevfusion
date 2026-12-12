@@ -1,16 +1,19 @@
 # ============================================================
 # BEVFusion | NAVSIM | LiDAR-only | TransFusion | 64 m forward
 # ============================================================
-# Stage 1 for camera+lidar/swint_convfuser_64m.yaml. Identical to
-# voxelnet.yaml except for the range/grid keys:
+# Front-only 64 m variant (navsim-100x100-cache), stage 1 for
+# camera+lidar/swint_convfuser_64m.yaml. On this branch voxelnet.yaml is the
+# 360-degree default, so do NOT sync the two; this file keeps the front-only keys:
 #   point_cloud_range [0, -32, -3, 64, 32, 5]  (x forward 0-64 m, y +-32 m)
 #   sparse_shape / grid_size [800, 800, 41]    (0.08 m voxels, unchanged)
 #   -> 100 x 100 head grid, 0.64 m square cells
 #   post_center_range x_max 69, eval point_cloud_range / class_range [64, 32]
 #   max_voxels [160000, 160000]: worst-case training aug reaches ~115k-116k
 #     non-empty voxels at 64 m (96% of the old 120k train cap)
-# torchpack cannot include a sibling file, so the model block is a copy of
-# voxelnet.yaml; keep the two in sync.
+#   augment3d.rotate +-10 degrees and RandomFlip3D vertical: false (front-only
+#     camera footprint); the base has +-45 degrees and both mirrors
+# torchpack cannot include a sibling file, so the pipelines and model block are
+# full copies.
 #
 #   torchpack dist-run -np 4 python tools/train.py \
 #       configs/navsim/det/transfusion/secfpn/lidar/voxelnet_64m.yaml \
@@ -19,6 +22,10 @@
 # ============================================================
 
 point_cloud_range: [0.0, -32.0, -3.0, 64.0, 32.0, 5.0]
+
+# Pinned front-only value; configs/navsim/default.yaml is +-45 degrees here.
+augment3d:
+  rotate: [-0.17453293, 0.17453293]
 
 eval_cfg:
   point_cloud_range: [0.0, -32.0, -3.0, 64.0, 32.0, 5.0]

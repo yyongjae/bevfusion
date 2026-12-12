@@ -72,9 +72,9 @@ data/navsim/lidar        -> <openscene>/trainval_sensor_blobs
 data/infos/navsim_infos_{train,val}.pkl
 ```
 
-Both links point at the same tree unless the clouds were exported separately
-(e.g. the front-cropped set described in section 4), in which case `lidar`
-points at that export instead.
+Both links point at the same tree. The clouds must be the uncropped
+360-degree ones: a front-cropped export (section 4) leaves the rear half of
+the grid empty while its labels remain, and nothing raises an error.
 
 ### Image resolution
 
@@ -135,8 +135,9 @@ cache covers the student's frames one-for-one.
   box `z` is the **centre**, not the bottom; this matches its official camera
   projection code, which builds corners around origin `(0.5, 0.5, 0.5)`.
   Box elevations vary with road grade and object placement. The configured
-  front-only range is
-  `point_cloud_range = [0.0, -32.0, -3.0, 32.0, 32.0, 5.0]`.
+  range is the 360-degree box
+  `point_cloud_range = [-32.0, -32.0, -3.0, 32.0, 32.0, 5.0]` (the front-only
+  variant uses x >= 0, section 4).
 * `cams[*]['sensor2lidar_*']` is camera -> LiDAR. (In the older
   `navsim_map_infos_*.pkl`, the equivalent field is called `extrinsics` and
   points the other way: `sensor2lidar = inv(extrinsics)`.)
@@ -174,69 +175,94 @@ converter with `--lidar-prefix lidar --lidar-ext .pcd`.
 `tools/prune_unused_lidar.py` deletes clouds no info file references (on the
 official split that is 112,183 of 227,617 files, ~86 GB).
 
-### The grid: front only
+### The grid: 360 degrees (default on this branch)
 
 ```
-point_cloud_range: [0.0, -32.0, -3.0, 32.0, 32.0, 5.0]
-voxel_size:        [0.08, 0.08, 0.2]      -> 400 x 800 x 40 voxels
-                                          -> 50 x 100 head grid
-                                          -> 0.64 m square cells
-bev_roi:           null
+point_cloud_range: [-32.0, -32.0, -3.0, 32.0, 32.0, 5.0]
+voxel_size: [0.08, 0.08, 0.2] -> 800 x 800 x 40 voxels
+                              -> 100 x 100 head grid, 0.64 m square cells
+camera xbound / ybound: [-32, 32, 0.32], downsample 2 -> 100 x 100
+bev_roi: null
 ```
 
-* **The ROI is the region the cameras can see.** A three-front-camera teacher
-  has no rear observation, so encoding `x in [-32, 0]` bought supervision the
-  student cannot use and cost roughly half the LiDAR compute: points per sample
-  drop 225k -> 114k and a fp32 iteration (B=4, one RTX 5090) drops 695 -> 448 ms.
-* **The cells are square.** `voxel_size` is isotropic at 0.08 m and
-  `sparse_shape` / `grid_size` are `[400, 800, 41]`, so with `out_size_factor` 8
-  the head grid is 50 x 100 at 0.64 m in both axes. This is the square-cell
-  variant the student's config comment anticipates ("see the report for the
-  square-cell 50 x 100 ablation that should follow").
-* **It no longer matches PARA-SSR cell for cell.** The student's `pc_range` is
-  `(-32, 0, -2, 32, 32, 2)` with `bev_h = bev_w = 100`, i.e. the same physical
-  box but 0.32 m longitudinal cells. The lateral axes still agree at 0.64 m; the
-  longitudinal one does not, so distillation needs a 50 -> 100 resample along it
-  unless the student is moved to 50 x 100 as well. The axes also differ in
-  convention: mmdet3d LiDAR is x-forward / y-left, the student is y-forward /
-  x-right.
-* **Reverting** to the 100 x 100 teacher means `voxel_size [0.04, 0.08, 0.2]`,
-  `sparse_shape` / `grid_size` `[800, 800, 41]`, and the camera `xbound` step
-  back to 0.16.
-* **`bev_roi` is no longer needed.** It existed to keep query initialisation in
-  the forward half of a 360-degree grid; the grid is now that half. The head
-  still supports it, so an ROI inside the front region can be set if wanted.
-* `eval_cfg.point_cloud_range` is identical to `point_cloud_range`, so rear GT
-  is not scored against a model that was never asked to look there.
+* **The extent is the NAVSIM baselines'.** TransFuser, WoTE and SeerDrive
+  rasterise +-32 m around the ego (PARA-SSR's own `pc_range` is only the
+  0-32 m forward half; see Distillation below). It needs the uncropped 360-degree clouds (see the end of the next
+  section).
+* **The whole grid is queried and scored.** `bev_roi` is null,
+  `eval_cfg.point_cloud_range` equals `point_cloud_range`, and `class_range`
+  `[32, 32]` is tested per axis (`|x|`, `|y|`), so it covers the full square.
+  LiDAR supervises the rear: about 41% of the boxes inside +-32 m have
+  `x < 0` (40 trainval logs, every 4th frame).
+* **Augmentation is upstream's**: both `RandomFlip3D` mirrors, +-45 degrees
+  yaw, scale 0.9-1.1, translate 0.5. With the front-3 rig the camera footprint
+  moves around the grid during training (behind the ego after an x-mirror);
+  labels and `lidar_aug_matrix` follow. At test time the rear is LiDAR-only;
+  `swint_convfuser_8cam.yaml` fills it with cameras.
+* **`camera_fov` is off** (next section).
+* **`max_voxels` is `[240000, 240000]`.** Non-empty voxels with 2 sweeps on the
+  raw clouds: mean ~120k, p90 ~140k, max ~165k (worst case over scale/yaw aug),
+  against ~76k / ~102k (mean / max) for the 0-64 m front box. Expect about 1.6x
+  the 64 m sparse-encoder load; `train_navsim_360.sh` keeps the batch size
+  overridable for that reason.
+* **`dbound [1, 50, 0.5]` is enough.** LSS depth is camera-frame z; the
+  deepest visible point of the grid is ~44 m from any of the 8 cameras
+  (CAM_L2/R2; BEV corner 45.25 m from the origin), inside the last bin at
+  49.5 m. It also keeps D = 98, the depthnet shape of earlier checkpoints.
+* **Distillation.** PARA-SSR's 0-32 m box is teacher rows 50..99 with the
+  lateral axis flipped, `teacher_bev[:, 50:100, ::-1]`; PARA-SSR's own
+  100 x 100 uses 0.32 m longitudinal cells, so that half is resampled
+  50 -> 100. The cache manifest states this (section 6).
+* **Never `--load_from` a front-only fusion checkpoint.** The camera
+  vtransform's `dx` / `bx` / `nx` buffers have shape (3,) on every grid and load
+  silently: from 64 m the camera BEV lands 32 m off, from 50 x 100 the ConvFuser
+  concat fails. Stage 2 starts from this grid's stage-1 checkpoint.
 
-> Earlier revisions encoded the full 360 degrees and masked the heatmap with
-> `bev_roi` before proposal selection. That kept the rear supervised by LiDAR --
-> about 46% of the labels -- but the masking happened *after* voxelisation and
-> the sparse convolutions, so none of the rear compute was ever saved. Dropping
-> the rear from `point_cloud_range` is what actually makes it cheaper, and the
-> cost is that rear supervision.
+### Front-only variant (navsim-100x100-cache branch; `*_64m` files here)
+
+The front-only grid lives on the navsim-100x100-cache branch (x in [0, 32],
+50 x 100 at 0.64 m). On this branch it is `lidar/voxelnet_64m.yaml` +
+`camera+lidar/swint_convfuser_64m.yaml` + `train_navsim_64m.sh` +
+`cache_navsim_64m.sh` (x in [0, 64], 100 x 100). These files pin +-10 degrees
+yaw and no x-mirror, so they resolve exactly as on that branch.
+
+* **Cost.** A three-front-camera teacher has no rear observation; cropping
+  `point_cloud_range` to x >= 0 drops points per sample 225k -> 114k and a fp32
+  iteration (B=4, one RTX 5090) 695 -> 448 ms.
+* **Square cells, no cell-for-cell PARA-SSR match.** `sparse_shape` /
+  `grid_size` `[400, 800, 41]` give 50 x 100 at 0.64 m. The student's
+  `pc_range` `(-32, 0, -2, 32, 32, 2)` with `bev_h = bev_w = 100` is the same
+  box at 0.32 m longitudinal, so distillation resamples 50 -> 100 along x
+  unless the student moves to 50 x 100. The axes also differ in convention:
+  mmdet3d LiDAR is x-forward / y-left, the student y-forward / x-right.
+* **`bev_roi` retired.** It kept query initialisation in the forward half of a
+  360-degree grid; the front-only grid is that half.
+* **Restricted augmentation.** The ROI spans 180 degrees of azimuth and the
+  three front cameras 174; as a far-field estimate yaw theta leaves
+  (|theta| + 3) / 180 of the ROI unobserved (27% at 45 degrees, 7% at 10), and
+  an x-mirror moves the camera footprint out of it entirely.
+* **Label predicate.** SafeDrive, the reference the front-only teacher is
+  compared against, keeps a GT box when its **centre** lies in `0 <= x <= 32`,
+  `-32 <= y <= 32` (`boxes_in_bev_roi`, no visibility test).
+  `point_cloud_range` plus `ObjectRangeFilter` reproduce that box for box.
+  SafeDrive's projection test (`point_sampling`) masks BEV *features*, not
+  labels, and BEVFusion's LSS already restricts camera features to what the
+  cameras see.
+
+> The 360-degree grid keeps rear supervision; only cropping
+> `point_cloud_range` saves compute. Masking the heatmap with `bev_roi` happens
+> after voxelisation and the sparse convolutions, so it saves none of the rear
+> cost.
 
 ### Camera field of view
 
-The GT predicate follows SafeDrive's, which is the reference this teacher is
-compared against: `boxes_in_bev_roi` keeps a box when its **centre** lies in the
-rectangle `0 <= x <= 32`, `-32 <= y <= 32`, with no visibility test at all.
-`point_cloud_range` plus `ObjectRangeFilter` already reproduce that exactly --
-`in_range_bev` tests the same centre -- so nothing further is applied by
-default, and the pipeline's GT count matches SafeDrive's predicate box for box.
-
-SafeDrive's projection test (`point_sampling`) masks BEV *features*, deciding
-which BEV queries attend to which camera; it never touches labels. BEVFusion's
-LSS already restricts camera features to what the cameras see, so the analogue
-is in place.
-
-An optional label-level filter is available for experiments. `camera_fov`
-(default `enabled: false`) projects the eight box corners through `lidar2image`
-and keeps a box when at least one corner lands in an image with positive depth
--- see `mmdet3d/datasets/fov_utils.py`.  Measured on 400 navtrain frames, the
-three front cameras (CAM_F0 63.7 degrees at yaw 0.2, CAM_L0 at +55.2, CAM_R0 at
--55.5) span -87.3 to +87.0 degrees, and the filter removes 5.2% of the in-ROI
-boxes:
+**Off on the 360 default.** `camera_fov` is an optional label-level filter for
+experiments: it projects the eight box corners through `lidar2image` and keeps
+a box when at least one corner lands in an image with positive depth -- see
+`mmdet3d/datasets/fov_utils.py`. Measured on 400 navtrain frames, the three
+front cameras (CAM_F0 63.7 degrees at yaw 0.2, CAM_L0 at +55.2, CAM_R0 at
+-55.5) span -87.3 to +87.0 degrees, and the filter removes 5.2% of the boxes
+in the front half (0 <= x <= 32 m):
 
 | distance | boxes | removed |
 | --- | --- | --- |
@@ -249,9 +275,13 @@ The near field dominates because the forward-facing cameras cannot look down far
 enough, and the LiDAR sees those objects perfectly -- which is why this is off
 for a camera+LiDAR teacher.
 
+Enabling it on the 360 grid with the front-3 rig needs
+`apply_within: [0.0, -32.0, 32.0, 32.0]`; with `null` it removes 45.6% of
+targets (every rear box) against 3.3%.
+
 Note that enabling it does **not** reproduce PARA-SSR's label set either. The
 student applies `det_fov_half_angle_deg: 80`, a centre-based angular wedge; the
-two predicates agree on 93.1% of in-ROI boxes and disagree on 2.9% (0.7% the
+two predicates agree on 93.1% of front-half boxes and disagree on 2.9% (0.7% the
 student keeps and this drops, 2.3% the reverse). Matching the student exactly
 would need a wedge mode, not this projection.
 
@@ -265,15 +295,16 @@ with no GT to match. `camera_fov.image_wh` must be the stored image size:
 NAVSIM's principal point is not centred vertically (cy = 560 on 1080 rows), so
 inferring it from intrinsics overestimates the height by 40 px.
 
-**A front-only ROI is not the same thing as front-cropped clouds, and this
-configuration still requires the uncropped 360-degree ones.**  `PointsRangeFilter`
+**A BEV range is not the same thing as cropped clouds; every configuration
+here requires the uncropped 360-degree ones.**  `PointsRangeFilter`
 runs *after* `LoadPointsFromMultiSweeps`, so each sweep is transformed into the
 current frame in full and only the accumulated cloud is cut to
-`point_cloud_range`.  Every sweep therefore covers the whole ROI (see the table
-below).  Pre-cropping the files on disk -- the `x in [0, 32]` set that produced
-`runs/navsim-fusion/epoch_20.pth` -- loses that, and is a different grid besides;
-that checkpoint is reproduced by pointing `tools/test.py` at the config dumped
-beside it (`runs/navsim-fusion/configs.yaml`), which torchpack loads standalone.
+`point_cloud_range`.  Every sweep therefore covers the whole BEV range (see the
+table below).  Pre-cropping the files on disk -- the `x in [0, 32]` set that
+produced `runs/navsim-fusion/epoch_20.pth` -- loses that, and is a different
+grid besides; that checkpoint is reproduced by pointing `tools/test.py` at the
+config dumped beside it (`runs/navsim-fusion/configs.yaml`), which torchpack
+loads standalone.
 
 ### Multi-sweep
 
@@ -310,25 +341,39 @@ something the student needs matched.
 
 ## 5. Training
 
-Two stages, following the upstream BEVFusion recipe.
+Two stages, following the upstream BEVFusion recipe. `train_navsim_360.sh`
+chains both on 4 GPUs at 24 samples per optimizer step and resumes when re-run:
+
+```bash
+setsid nohup ./train_navsim_360.sh > runs/navsim-360_chain.log 2>&1 &
+SMOKE=1 ./train_navsim_360.sh                # 1-epoch dry run of both stages
+S1_BS=3 S1_ACC=2 ./train_navsim_360.sh       # if stage 1 runs out of memory at 6/GPU
+```
+
+By hand:
 
 ```bash
 # stage 1 -- LiDAR only
 torchpack dist-run -np 2 python tools/train.py \
     configs/navsim/det/transfusion/secfpn/lidar/voxelnet.yaml \
-    --run-dir runs/navsim-lidar-only
+    --run-dir runs/navsim-lidar-only-360
 
 # stage 2 -- camera + LiDAR (the teacher)
 torchpack dist-run -np 2 python tools/train.py \
     configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml \
     --model.encoders.camera.backbone.init_cfg.checkpoint \
         pretrained/swint-nuimages-pretrained.pth \
-    --load_from runs/navsim-lidar-only/latest.pth \
-    --run-dir runs/navsim-fusion
+    --load_from runs/navsim-lidar-only-360/latest.pth \
+    --run-dir runs/navsim-fusion-360
 ```
 
+The front-only 64 m variant is `./train_navsim_64m.sh`.
+
 Camera-only (no LiDAR on disk yet) uses the same head and class set, so the
-cached teacher tensors have identical shapes either way:
+cached teacher tensors have identical shapes either way. With the front three
+cameras the rear half of the 360 grid is unobservable but still labelled; pass
+`--camera_fov.enabled True` or use the eight-camera `camera_names` list for a
+meaningful camera-only number:
 
 ```bash
 torchpack dist-run -np 2 python tools/train.py \
@@ -349,18 +394,37 @@ camera_names: [CAM_F0, CAM_L0, CAM_R0]   # NAVSIM's standard front view
 
 BEVFusion is camera-count agnostic -- `DepthLSSTransform` lifts each view into
 the shared BEV grid using its own intrinsics/extrinsics, so `N` is just a
-tensor dimension. The shared BEV itself is front-only for both modalities.
-`swint_convfuser_8cam.yaml` reads all eight cameras, but camera features that
-land outside the front-only BEV ROI are discarded during BEV pooling.
+tensor dimension. The BEV is 360 degrees for both modalities: with the front
+three cameras the rear half is LiDAR-only, and `swint_convfuser_8cam.yaml` puts
+camera features there too.
 
 ---
 
 ## 6. Caching teacher outputs for distillation
 
+The BEV cache (npz per frame + `manifest.json`) for the 360 teacher:
+
+```bash
+./cache_navsim_360.sh          # val + train -> $OUT/cache_{val,train}_360
+
+# or directly
+torchpack dist-run -np 4 python tools/cache_teacher_bev.py \
+    configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml \
+    runs/navsim-fusion-360/epoch_20.pth \
+    --cache-dir data/teacher_cache/cache_train_360 --split train
+```
+
+The manifest derives `to_student_transform` from the config: rows 50..99 are
+x = 0..32 m, and the 200 proposals cover the whole grid, so forward-only
+consumers drop `pred_boxes_3d` with x < 0. Keep the directory distinct from
+`cache_*_100x100`, which is the 64 m cache (`cache_navsim_64m.sh`).
+
+Heads-only alternative (a single pkl, no BEV):
+
 ```bash
 torchpack dist-run -np 2 python tools/cache_teacher.py \
     configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml \
-    runs/navsim-fusion/latest.pth \
+    runs/navsim-fusion-360/latest.pth \
     --cache-dir data/teacher_cache --split train
 ```
 

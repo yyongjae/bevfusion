@@ -6,17 +6,17 @@
 #   - 7 nuPlan object classes
 #   - Ego frame origin is the rear axle, ~0.32 m above the ground, so the
 #     vertical range is [-3, 5] instead of nuScenes' [-5, 3].
-#   - Front-only BEV: x_forward in [0, 32] m, y_left in [-32, 32] m. A
-#     three-front-camera teacher has no rear observation, and encoding the rear
-#     anyway cost ~half the LiDAR compute for supervision the student cannot
-#     use. `bev_roi` is therefore gone -- the grid *is* the queried region.
-#   - The grid is 100 x 100, matching PARA-SSR's `pc_range` / `bev_h` / `bev_w`
-#     one-to-one, so BEV distillation is a straight copy. Cells are 0.32 m
-#     longitudinal x 0.64 m lateral, non-square, exactly as the student's are
-#     (see navsim/agents/para_ssr/configs/default.py). A square-cell 50 x 100
-#     variant is the planned ablation on both sides; it needs voxel_size
-#     [0.08, 0.08, 0.2] and sparse_shape/grid_size [400, 800, 41] here.
-#   - No temporal sweeps (each frame ships one merged point cloud)
+#   - 360-degree BEV: x_forward and y_left both in [-32, 32] m, the extent
+#     TransFuser / WoTE / SeerDrive rasterise (PARA-SSR's own `pc_range` is only
+#     the 0-32 m forward half). Needs the uncropped 360-degree clouds. `bev_roi`
+#     is null, so proposals cover the whole grid and LiDAR supervises the rear.
+#   - Head grid 100 x 100 at 0.64 m square cells. PARA-SSR's 0-32 m box is
+#     teacher rows 50..99 with the lateral axis flipped; its own 100 x 100 uses
+#     0.32 m longitudinal cells, so that half is resampled 50 -> 100.
+#     tools/cache_teacher_bev.py writes the exact transform into its manifest.
+#   - Front-only variant (x in [0, 32] / [0, 64]): the *_64m configs and the
+#     navsim-100x100-cache branch; see docs/NAVSIM.md.
+#   - Two previous frames as sweeps (`sweeps_num`); NAVSIM keyframes are 2 Hz.
 #   - No map segmentation head, no GT-database paste
 #   - Images are the native 1920x1080 blobs; the resize limits below are
 #     expressed relative to the *stored* size.
@@ -33,56 +33,48 @@ use_dim: 5
 load_augmented: null
 sweeps_num: 2
 
-point_cloud_range: [0.0, -32.0, -3.0, 32.0, 32.0, 5.0]
+point_cloud_range: [-32.0, -32.0, -3.0, 32.0, 32.0, 5.0]
 
-# No query-initialisation mask: the grid covers only the forward region now, so
-# every cell is a legitimate proposal site. `null` restores the head's default
-# (whole grid). Kept as a knob because the head still supports it.
+# Query-initialisation mask [x_min, y_min, x_max, y_max] in metres. null draws
+# proposals over the whole 360-degree grid; [0.0, -32.0, 32.0, 32.0] restores the
+# first NAVSIM port's "encode 360, query the front" mode (then set
+# eval_cfg.point_cloud_range to the same box).
 bev_roi: null
 
-# Camera field-of-view filtering, OFF by default to match the reference
-# implementations this teacher is compared against.
+# Camera field-of-view label filtering, OFF on the 360-degree default: labels
+# come from the range filter only (as upstream), and LiDAR supervises the rear
+# half.
 #
-# SafeDrive keeps a GT box on the box-centre rectangle alone
-# (`boxes_in_bev_roi`: 0 <= x <= 32, -32 <= y <= 32, no visibility test), which
-# is exactly what `point_cloud_range` + `ObjectRangeFilter` already do here --
-# `in_range_bev` tests the same centre. Its projection test (`point_sampling`)
-# masks BEV *features*, not labels, and BEVFusion's LSS already restricts camera
-# features to what the cameras see.
-#
-# Turning this on filters labels by projecting the eight box corners through
-# `lidar2image` (see mmdet3d/datasets/fov_utils.py), which removes 5.2% of the
-# in-ROI boxes -- concentrated in the near field, 18% within 10 m, where the
-# forward-facing cameras cannot look down far enough. PARA-SSR applies a related
-# but different rule (`det_fov_half_angle_deg: 80`, a centre-based wedge), so
-# enabling this does not reproduce the student's label set either: the two
-# predicates agree on 93.1% of in-ROI boxes and disagree on 2.9%.
+# Turning it on keeps a box only if one of its 8 corners projects into an image
+# (mmdet3d/datasets/fov_utils.py). With the front-3 rig and `apply_within: null`
+# that deletes every rear box (45.6% of targets on this grid); restricting it to
+# the camera footprint with `apply_within: [0.0, -32.0, 32.0, 32.0]` removes
+# 3.3%, mostly near-field boxes the forward cameras cannot look down on.
+# PARA-SSR uses a centre-based 80-degree wedge (`det_fov_half_angle_deg`), so
+# neither setting reproduces the student's label set.
 camera_fov:
   enabled: false
   min_visible_corners: 1   # 1 keeps boxes clipped by the image border
   margin: 0.0              # pixels of slack outside the border
-  # `null` = filter everywhere. With the front-only range there is no rear left
-  # to protect, so this is now the whole label set; PointsRangeFilter /
-  # ObjectRangeFilter drop the rear before it matters either way. Give it an
-  # [x_min, y_min, x_max, y_max] box to restrict the filter to part of the grid.
+  # null = filter everywhere; give an [x_min, y_min, x_max, y_max] box to
+  # restrict the filter to part of the grid (see above).
   apply_within: null
   # Stored image size. Needed by the LiDAR-only stage, whose pipeline loads no
   # image; do not leave it to the principal point, which NAVSIM does not centre
   # vertically (cy = 560 on 1080 rows). Update this with any image re-export so
   # stage 1 and the image-loading stages keep identical targets.
   image_wh: [1920, 1080]
-# Isotropic: 0.08 m voxels with sparse_shape [400, 800, 41] and out_size_factor
-# 8 give a 50 x 100 head grid over the 32 m forward / 64 m lateral ROI, i.e.
-# square 0.64 m cells. The earlier 100 x 100 variant used [0.04, 0.08, 0.2] to
-# match PARA-SSR's own 100 x 100, whose cells are 0.32 m longitudinal x 0.64 m
-# lateral; that grid is the one the student still runs, so distillation across
-# this change needs the longitudinal axis resampled 50 -> 100 (or the student
-# moved to 50 x 100 as its config comment anticipates).
+# Isotropic 0.08 m voxels: 64 m / 0.08 = 800 per axis -> sparse_shape /
+# grid_size [800, 800, 41]; out_size_factor 8 -> 100 x 100 head grid, 0.64 m
+# square cells.
 voxel_size: [0.08, 0.08, 0.2]
 image_size: [256, 704]
 
 # Cameras fed to the model. NAVSIM's standard front view is the three front
-# cameras; set to null (or list all eight) for full 360 degree coverage.
+# cameras; set to null (or list all eight) for full 360 degree coverage. With
+# the front three, the rear half of the 360-degree BEV is LiDAR-only;
+# camera+lidar/swint_convfuser_8cam.yaml lists all eight. Keep this value:
+# lidar/voxelnet_64m.yaml inherits it.
 camera_names:
   - CAM_F0
   - CAM_L0
@@ -101,23 +93,14 @@ augment2d:
     prob: 0.0
     fixed_prob: true
 
-# The files contain 360-degree clouds, but the queried BEV and camera-conditioned
-# labels cover only the forward half. The augmentation must therefore keep the
-# camera footprint substantially inside that fixed half-plane. In particular,
-# x -> -x mirroring is disabled in the pipelines below.
+# With 360-degree clouds and a +-32 m grid the upstream nuScenes augmentation is
+# valid: yaw and both mirrors map the sensed region onto itself. With the front-3
+# rig the camera footprint moves around the grid (behind the ego after an
+# x-mirror); labels and lidar_aug_matrix follow. The *_64m configs pin +-10
+# degrees and no x-mirror for the front-only grid.
 augment3d:
   scale: [0.9, 1.1]
-  # +-10 degrees, not the +-45 upstream uses with 360-degree cameras. The ROI
-  # spans 180 degrees of azimuth and the three front cameras cover 174. As a
-  # far-field angular estimate, yaw theta leaves (|theta| + 3) / 180 of the ROI
-  # unobserved: 27% at 45 degrees and 7% here. Camera translation and the finite
-  # rectangular ROI make this an approximation, not a geometric optimum. The
-  # unobserved part has no camera features at all -- a distribution the model
-  # never meets at test time, where no rotation is applied -- and its labels are
-  # deleted by ObjectFOVFilter. Paired-seed 150-frame checks retained
-  # 88-91% of targets at 45 degrees against 94-96% here. Raise it only if the
-  # camera set is widened.
-  rotate: [-0.17453293, 0.17453293]
+  rotate: [-0.78539816, 0.78539816]   # +-45 degrees
   translate: 0.5
 
 # nuPlan TrackedObjectType names, as they appear in anns['gt_names'].
@@ -131,13 +114,14 @@ object_classes:
   - generic_object
 
 eval_cfg:
-  # Identical to point_cloud_range above: rear GT must not count as missed for a
-  # model that was never asked to look there. The per-class distance limits
-  # below apply in addition.
-  point_cloud_range: [0.0, -32.0, -3.0, 32.0, 32.0, 5.0]
+  # The whole grid, rear included: with bev_roi null every cell is queried. Set
+  # this to the bev_roi box when one is used. class_range below is per-axis
+  # |x|, |y| (NavsimDataset._in_eval_range), so [32, 32] covers the full grid.
+  point_cloud_range: [-32.0, -32.0, -3.0, 32.0, 32.0, 5.0]
   # Same projection test the training targets use, so the model is not scored
-  # on objects its cameras never saw. Keep image_wh explicit: NAVSIM's vertical
-  # principal point is not centred in the stored image.
+  # on objects its cameras never saw (no-op while camera_fov is off, the 360
+  # default). Keep image_wh explicit: NAVSIM's vertical principal point is not
+  # centred in the stored image.
   camera_fov:
     enabled: ${camera_fov.enabled}
     min_visible_corners: ${camera_fov.min_visible_corners}
@@ -244,12 +228,8 @@ train_pipeline:
     trans_lim: ${augment3d.translate}
     is_train: true
   -
+    # Both mirrors (the transform's defaults), as upstream.
     type: RandomFlip3D
-    # An x -> -x mirror moves the camera footprint behind the fixed front-only
-    # BEV and moves rear objects, whose labels ObjectFOVFilter already removed,
-    # into it. Lateral mirroring remains valid because both the rig and ROI are
-    # left/right symmetric.
-    vertical: false
   -
     type: PointsRangeFilter
     point_cloud_range: ${point_cloud_range}

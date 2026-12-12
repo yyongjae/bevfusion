@@ -2,7 +2,7 @@
 
 NAVSIM ships a 360-degree merged point cloud, but an agent built on the three
 front cameras (``CAM_F0`` / ``CAM_L0`` / ``CAM_R0``) only ever observes a wedge
-of roughly +-87 degrees.  The rectangular front-only ``bev_roi`` therefore
+of roughly +-87 degrees.  A rectangular BEV range therefore
 still admits objects that no camera in the rig has seen, which a
 camera-conditioned teacher cannot learn and should not be scored on.
 
@@ -12,7 +12,7 @@ require positive depth, and require the pixel to land inside the image.  A
 fixed azimuth threshold is not equivalent -- the cameras sit off the LiDAR
 origin, so the observed region is not a clean wedge from the ego frame. On a
 fixed 150-frame navtrain sample, projection drops 5.2% of the boxes inside the
-front-only ROI where an equivalent +-87 degree wedge drops only 1.6%.
+front half (0 <= x <= 32 m) where an equivalent +-87 degree wedge drops only 1.6%.
 
 The test is deliberately run on the **raw sensor geometry**, before
 ``ImageAug3D`` / ``GlobalRotScaleTrans``.  Those augmentations rotate the LiDAR

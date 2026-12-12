@@ -5,7 +5,9 @@
 # checkpoint to the camera+LiDAR config via --load_from.
 #
 #   torchpack dist-run -np 2 python tools/train.py \
-#       configs/navsim/det/transfusion/secfpn/lidar/voxelnet.yaml
+#       configs/navsim/det/transfusion/secfpn/lidar/voxelnet.yaml \
+#       --run-dir runs/navsim-lidar-only-360
+# (or ./train_navsim_360.sh, which chains stage 2)
 #
 # Inherits configs/default.yaml -> configs/navsim/default.yaml
 #                              -> configs/navsim/det/default.yaml
@@ -64,12 +66,8 @@ train_pipeline:
     trans_lim: ${augment3d.translate}
     is_train: true
   -
+    # Both mirrors, matching stage 2.
     type: RandomFlip3D
-    # Match stage 2: x -> -x would move camera-invisible rear objects into the
-    # fixed front-only BEV after ObjectFOVFilter has removed their labels.
-    # Lateral mirroring remains valid because both the rig and ROI are
-    # left/right symmetric.
-    vertical: false
   -
     type: PointsRangeFilter
     point_cloud_range: ${point_cloud_range}
@@ -152,11 +150,11 @@ model:
         max_num_points: 10
         point_cloud_range: ${point_cloud_range}
         voxel_size: ${voxel_size}
-        max_voxels: [120000, 160000]
+        max_voxels: [240000, 240000]   # 360 +-32 m, 2 sweeps: max ~165k measured
       backbone:
         type: SparseEncoder
         in_channels: ${use_dim}
-        sparse_shape: [400, 800, 41]
+        sparse_shape: [800, 800, 41]
         output_channels: 128
         order: [conv, norm, act]
         encoder_channels: [[16, 16, 32], [32, 32, 64], [64, 64, 128], [128, 128]]
@@ -208,7 +206,7 @@ model:
       train_cfg:
         dataset: NAVSIM
         point_cloud_range: ${point_cloud_range}
-        grid_size: [400, 800, 41]
+        grid_size: [800, 800, 41]
         voxel_size: ${voxel_size}
         out_size_factor: 8
         gaussian_overlap: 0.1
@@ -234,7 +232,7 @@ model:
       test_cfg:
         dataset: NAVSIM
         bev_roi: ${bev_roi}
-        grid_size: [400, 800, 41]
+        grid_size: [800, 800, 41]
         out_size_factor: 8
         voxel_size: ${voxel_size[:2]}
         pc_range: ${point_cloud_range[:2]}

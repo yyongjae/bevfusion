@@ -16,8 +16,10 @@ Contents of each npz
                                              decoder, i.e. the fused camera +
                                              LiDAR BEV.  H and W come from the
                                              config (grid_size / out_size_factor)
-                                             and are recorded in the manifest;
-                                             the current NAVSIM grid is 50 x 100.
+                                             and are recorded in the manifest:
+                                             100 x 100 on the 360-degree default
+                                             (x, y in +-32 m), 50 x 100 on the
+                                             front-only 0-32 m grid.
     dense_heatmap   (7, H, W)       float16  dense per-class BEV heatmap logits
     pred_boxes_3d   (P, 9)          float32  decoded boxes, mmdet3d LiDAR
                                              convention [x, y, z, dx, dy, dz,
@@ -37,25 +39,25 @@ The teacher is mmdet3d LiDAR: ``x`` forward, ``y`` left, so the tensor is
 ``(C, H = x_forward, W = y_left)``.  PARA-SSR is ``x`` right, ``y`` forward, so
 its ``bev_embed`` is ``(C, bev_h = y_forward, bev_w = x_right)``.
 
-Both cover 32 m forward and +-32 m laterally.  The lateral axes line up cell
-for cell (0.64 m), and only the *direction* differs -- left versus right -- so
-the lateral conversion is a flip with no transpose::
+The student covers x 0..32 m forward and +-32 m laterally.  The lateral axes
+line up cell for cell (0.64 m), and only the *direction* differs -- left versus
+right -- so the lateral conversion is a flip with no transpose::
 
     student_bev = teacher_bev[:, :, ::-1]
 
-The longitudinal axes line up only when the two grids agree.  On the current
-50 x 100 teacher grid (0.64 m square cells) against PARA-SSR's 100 x 100
-(0.32 m longitudinal), they do not: the student's forward axis is twice as fine,
-so a consumer must either resample 50 -> 100 along it or move the student to
-50 x 100, which its own config comment anticipates.  ``manifest.json`` records
-the teacher's shape and states the required transform.
+Which teacher rows are x 0..32 m depends on the teacher range: rows 50..99 on
+the 360-degree grid, rows 0..49 on the front-only 50 x 100 and 64 m grids.
+PARA-SSR's own 100 x 100 uses 0.32 m longitudinal cells, so that row window is
+resampled to 100 along x (or the student moved to 50 x 100, which its config
+comment anticipates).  ``manifest.json`` records the ranges, shapes and the
+exact transform.
 
 Usage
 -----
     torchpack dist-run -np 4 python tools/cache_teacher_bev.py \\
         configs/navsim/det/transfusion/secfpn/camera+lidar/swint_convfuser.yaml \\
-        runs/navsim-fusion/epoch_20.pth \\
-        --cache-dir data/teacher_cache/cache_train_100x100 --split train
+        runs/navsim-fusion-360/epoch_20.pth \\
+        --cache-dir data/teacher_cache/cache_train_360 --split train
 
 ``--split train`` caches ``data.train``'s ann_file through the test pipeline
 (no augmentation); ``--split val`` uses ``data.val``.  Re-running with
@@ -126,6 +128,44 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--local_rank", type=int, default=0)
     return parser.parse_known_args()
+
+
+def student_transform(pcr, voxel, osf, bev_shape):
+    """Manifest text mapping the teacher BEV onto PARA-SSR's 0-32 m student."""
+    # Legacy front-only 0-32 m teacher: keep the text earlier caches carry.
+    if pcr[0] == 0.0 and pcr[3] == 32.0:
+        if bev_shape == [100, 100]:
+            return "student_bev = teacher_bev[:, :, ::-1]"
+        return ("student_bev = resample(teacher_bev[:, :, ::-1], "
+                f"longitudinal {bev_shape[0]} -> 100); lateral already matches at "
+                "0.64 m. Alternatively move PARA-SSR to "
+                f"bev_h={bev_shape[0]}, bev_w={bev_shape[1]}.")
+    if pcr[0] > 0.0 or pcr[3] < 32.0:
+        return (f"Teacher x range [{pcr[0]:g}, {pcr[3]:g}] m does not contain the "
+                "student's 0-32 m; there is no direct transform.")
+    cell = voxel[0] * osf
+    r0 = int(round(-pcr[0] / cell))
+    r1 = int(round((32.0 - pcr[0]) / cell))
+    h = bev_shape[0]
+    parts = [f"Teacher rows {r0}..{r1 - 1} are x = 0..32 m"]
+    if r0 > 0:
+        parts.append(f"rows 0..{r0 - 1} are x = {pcr[0]:g}..0 m (behind the ego)")
+    if r1 < h:
+        parts.append(f"rows {r1}..{h - 1} are x = 32..{pcr[3]:g} m")
+    crop = f"teacher_bev[:, {r0}:{r1}, ::-1]"
+    text = (", ".join(parts) + ". "
+            "0-32 m consumers on the 50x100 S grid (refiner adapters BEV_H=50, "
+            f"PARA-SSR 50x100 student): student_bev = {crop} (crop, do NOT resize). "
+            "PARA-SSR 100x100 (0-32 m at 0.32 m): "
+            f"student_bev = resample({crop}, longitudinal {r1 - r0} -> 100). "
+            f"Full-grid student at {cell:g} m: student_bev = teacher_bev[:, :, ::-1].")
+    if r0 > 0:
+        text += (" pred_* and raw_* are per proposal over the whole grid; "
+                 "forward-only consumers drop proposals with pred_boxes_3d x < 0.")
+    if pcr[1] != -32.0 or pcr[4] != 32.0 or abs(voxel[1] * osf - 0.64) > 1e-6:
+        text += (" The lateral axis differs from PARA-SSR's +-32 m at 0.64 m and "
+                 "needs resampling too.")
+    return text
 
 
 def sha256_head(path, n_bytes=1 << 20):
@@ -282,7 +322,8 @@ def main():
     osf = cfg.model.heads.object.train_cfg.out_size_factor
     grid = list(cfg.model.heads.object.train_cfg.grid_size)
     bev_shape = [grid[0] // osf, grid[1] // osf]
-    # Source and target are the same grid here: PARA-SSR's bev_h/bev_w match.
+    # target_bev_shape stays the cached tensor's shape for existing consumers;
+    # the student-side cut is in to_student_transform.
     bev_channels = int(cfg.model.decoder.backbone.in_channels)
     manifest = {
         "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -301,6 +342,7 @@ def main():
         "num_proposals": cfg.model.heads.object.num_proposals,
         "class_names": list(cfg.object_classes),
         "point_cloud_range": pcr,
+        "teacher_range_m": {"x_forward": [pcr[0], pcr[3]], "y_left": [pcr[1], pcr[4]]},
         "voxel_size": voxel,
         "out_size_factor": osf,
         "cell_size_m": {
@@ -310,14 +352,7 @@ def main():
         "teacher_axes": "(C, H=x_forward, W=y_left), mmdet3d LiDAR frame",
         "student_axes": "(C, bev_h=y_forward, bev_w=x_right), PARA-SSR frame",
         "student_bev_shape_para_ssr": [100, 100],
-        "to_student_transform": (
-            "student_bev = teacher_bev[:, :, ::-1]"
-            if bev_shape == [100, 100] else
-            "student_bev = resample(teacher_bev[:, :, ::-1], "
-            f"longitudinal {bev_shape[0]} -> 100); lateral already matches at "
-            "0.64 m. Alternatively move PARA-SSR to "
-            f"bev_h={bev_shape[0]}, bev_w={bev_shape[1]}."
-        ),
+        "to_student_transform": student_transform(pcr, voxel, osf, bev_shape),
         "raw_center_units": "BEV cell indices, add query position; not metres",
         "pred_boxes_3d_format":
             "[x, y, z_gravity_centre, dx, dy, dz, yaw, vx, vy], mmdet3d LiDAR",
